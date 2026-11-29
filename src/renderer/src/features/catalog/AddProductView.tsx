@@ -58,6 +58,10 @@ import { useLicense } from '@/features/auth/LicenseModulesContext';
 import { CustomInput, CustomSelect } from '@/components/ui';
 import { ProductAutocomplete } from '@/components/common/ProductAutocomplete';
 import {
+  CategoryUnitsVariantsPicker,
+  getDefaultCategoryUnitsAndSizes,
+} from './CategoryUnitsVariantsPicker';
+import {
   Tag,
   Circle,
   PieChart,
@@ -346,8 +350,31 @@ export const ALL_RETAIL_PRICING_TYPES: PricingTypeItem[] = [
   PRICING_TYPE_CUSTOM,
 ];
 
-export function getPricingTypesForProfile(profile: CategoryProfile, categoryName?: string, showAll: boolean = false): PricingTypeItem[] {
+export function getPricingTypesForProfile(
+  profile: CategoryProfile,
+  categoryName?: string,
+  showAll: boolean = false,
+  categoryObj?: Category,
+): PricingTypeItem[] {
   if (showAll) return ALL_RETAIL_PRICING_TYPES;
+
+  // If the category itself has configured suggestedSizes, respect that strictly
+  if (categoryObj && Array.isArray(categoryObj.suggestedSizes)) {
+    const sizes = categoryObj.suggestedSizes;
+    if (sizes.length === 0) {
+      if (profile === 'grocery' || profile === 'bakery') {
+        return [PRICING_TYPE_FIXED, PRICING_TYPE_PERKG];
+      }
+      return [PRICING_TYPE_FIXED];
+    }
+    if (profile === 'pharmacy') {
+      const hasStrip = sizes.some((s) => /strip|box/i.test(s));
+      const hasSyrup = sizes.some((s) => /ml/i.test(s));
+      if (hasStrip && !hasSyrup) return [PRICING_TYPE_FIXED, PRICING_TYPE_PHARMA_STRIP];
+      if (hasSyrup && !hasStrip) return [PRICING_TYPE_FIXED, PRICING_TYPE_PHARMA_SYRUP];
+      return [PRICING_TYPE_FIXED, PRICING_TYPE_CUSTOM];
+    }
+  }
 
   switch (profile) {
     case 'footwear':
@@ -382,8 +409,19 @@ export function getPricingTypesForProfile(profile: CategoryProfile, categoryName
       return [PRICING_TYPE_FIXED, PRICING_TYPE_PERKG, PRICING_TYPE_PACKS, PRICING_TYPE_CUSTOM];
     case 'cosmetics':
       return [PRICING_TYPE_FIXED, PRICING_TYPE_SHADES, PRICING_TYPE_VOLUMES, PRICING_TYPE_CUSTOM];
-    case 'pharmacy':
-      return [PRICING_TYPE_FIXED, PRICING_TYPE_PHARMA_STRIP, PRICING_TYPE_PHARMA_SYRUP, PRICING_TYPE_CUSTOM];
+    case 'pharmacy': {
+      const n = (categoryName || '').toLowerCase();
+      if (/syrup|drop|suspension|liquid|tonic/i.test(n)) {
+        return [PRICING_TYPE_FIXED, PRICING_TYPE_PHARMA_SYRUP];
+      }
+      if (/tablet|capsule|pill|caplet/i.test(n)) {
+        return [PRICING_TYPE_FIXED, PRICING_TYPE_PHARMA_STRIP];
+      }
+      if (/inject|drip|iv|ointment|cream|gel|bandage|diaper|surgical/i.test(n)) {
+        return [PRICING_TYPE_FIXED];
+      }
+      return [PRICING_TYPE_FIXED, PRICING_TYPE_PHARMA_STRIP, PRICING_TYPE_PHARMA_SYRUP];
+    }
     case 'electronics':
     case 'cctv':
       return [PRICING_TYPE_FIXED, PRICING_TYPE_STORAGE, PRICING_TYPE_CUSTOM];
@@ -763,7 +801,9 @@ export function AddProductView(): React.JSX.Element {
   const watchedStock = productForm.watch('openingStock');
   const watchedUnit = productForm.watch('unit');
 
-  const activeCategoryObj = categories.find((c) => c.name === watchedCategory);
+  const activeCategoryObj =
+    categories.find((c) => (c.module === watchedModule || !c.module) && c.name === watchedCategory) ||
+    categories.find((c) => c.name === watchedCategory);
   const detectedProfile = detectCategoryProfile(watchedCategory || '', activeCategoryObj?.profile);
   const profileConfig = CATEGORY_PROFILES[detectedProfile];
   const isPharmacy = (businessProfiles.includes('pharmacy') || detectedProfile === 'pharmacy') && watchedModule !== 'fastfood';
@@ -888,10 +928,13 @@ export function AddProductView(): React.JSX.Element {
     return availableItemTypes.find((t) => t.id === selectedItemTypeId) || null;
   }, [availableItemTypes, selectedItemTypeId]);
 
-  // Strictly filter unit options to ONLY the units that belong to the active item type or category profile
+  // Strictly filter unit options to ONLY the units configured on the selected Category (or profile defaults)
   const categoryUnitOptions = React.useMemo(() => {
-    let suggested = activeItemType?.suggestedUnits || profileConfig?.suggestedUnits || ['PCS'];
-    if (!activeItemType && detectedProfile === 'hardware') {
+    let suggested =
+      activeCategoryObj?.suggestedUnits && activeCategoryObj.suggestedUnits.length > 0
+        ? activeCategoryObj.suggestedUnits
+        : activeItemType?.suggestedUnits || profileConfig?.suggestedUnits || ['PCS'];
+    if (!activeCategoryObj?.suggestedUnits?.length && !activeItemType && detectedProfile === 'hardware') {
       if (isSanitaryCategory(watchedCategory || '')) {
         suggested = ['PCS', 'SET', 'FEET', 'LENGTH', 'RFT', 'INCH', 'ROLL', 'TUBE', 'PACK', 'DOZEN', 'PAIR', 'METER'];
       } else if (/paint|distemper|color|coating|thinner|varnish/i.test(watchedCategory || '')) {
@@ -901,12 +944,16 @@ export function AddProductView(): React.JSX.Element {
     const matched: { value: string; label: string }[] = [];
     suggested.forEach((su) => {
       const found = UNIT_OPTIONS.find((opt) => opt.value.toUpperCase() === su.toUpperCase());
-      if (found && !matched.some((m) => m.value.toUpperCase() === found.value.toUpperCase())) {
-        matched.push(found);
+      if (found) {
+        if (!matched.some((m) => m.value.toUpperCase() === found.value.toUpperCase())) {
+          matched.push(found);
+        }
+      } else if (!matched.some((m) => m.value.toUpperCase() === su.toUpperCase())) {
+        matched.push({ value: su.toUpperCase(), label: su.toUpperCase() });
       }
     });
     return matched.length > 0 ? matched : [{ value: 'PCS', label: 'Piece (PCS)' }];
-  }, [profileConfig, detectedProfile, watchedCategory, activeItemType]);
+  }, [activeCategoryObj, profileConfig, detectedProfile, watchedCategory, activeItemType]);
 
   // When category or item type changes, auto-align the unit to the primary unit if current unit is invalid
   useEffect(() => {
@@ -920,6 +967,21 @@ export function AddProductView(): React.JSX.Element {
       }
     }
   }, [categoryUnitOptions, productForm]);
+
+  // Auto-reset pricingType if the newly selected category doesn't support the previous pricingType
+  useEffect(() => {
+    if (isEditMode) return;
+    const allowed =
+      watchedModule === 'fastfood'
+        ? PRICING_TYPES_FASTFOOD
+        : getPricingTypesForProfile(detectedProfile, watchedCategory, false, activeCategoryObj);
+    if (allowed.length > 0 && !allowed.some((pt) => pt.id === pricingType)) {
+      setPricingType(allowed[0].id);
+      productForm.setValue('pricingType', allowed[0].id);
+      setVariants([]);
+      setHasVariants(false);
+    }
+  }, [watchedCategory, watchedModule, detectedProfile, activeCategoryObj, isEditMode]);
 
   // Reset or align selected item type when category changes
   useEffect(() => {
@@ -1845,7 +1907,7 @@ export function AddProductView(): React.JSX.Element {
     const activeList =
       watchedModule === 'fastfood'
         ? PRICING_TYPES_FASTFOOD
-        : getPricingTypesForProfile(detectedProfile, watchedCategory, false);
+        : getPricingTypesForProfile(detectedProfile, watchedCategory, false, activeCategoryObj);
     const typeConfig = activeList.find((p) => p.id === typeId) || ALL_RETAIL_PRICING_TYPES.find((p) => p.id === typeId);
     if (!typeConfig) return;
 
@@ -2277,7 +2339,17 @@ export function AddProductView(): React.JSX.Element {
 
   const watchedCatModule = categoryForm.watch('module') || watchedModule;
   const watchedCatProfile = categoryForm.watch('profile') || (watchedCatModule === 'fastfood' ? 'food' : 'standard');
+  const watchedCatName = categoryForm.watch('name') || '';
   const addCatProfileConfig = CATEGORY_PROFILES[watchedCatProfile as CategoryProfile] || CATEGORY_PROFILES.standard;
+  const [addCatUnits, setAddCatUnits] = useState<string[]>(['PCS']);
+  const [addCatSizes, setAddCatSizes] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!isCategoryDialogOpen) return;
+    const defaults = getDefaultCategoryUnitsAndSizes(watchedCatName, watchedCatProfile as CategoryProfile);
+    setAddCatUnits(defaults.units);
+    setAddCatSizes(defaults.sizes);
+  }, [isCategoryDialogOpen, watchedCatName, watchedCatProfile]);
 
   const addCatModuleOptions = storeMod.moduleOptions;
 
@@ -2314,14 +2386,13 @@ export function AddProductView(): React.JSX.Element {
   const createCategoryMutation = useMutation({
     mutationFn: async (data: CategoryFormData) => {
       const prof = data.profile || (data.module === 'fastfood' ? 'food' : 'standard');
-      const pConfig = CATEGORY_PROFILES[prof] || CATEGORY_PROFILES.standard;
       const newCat: Category = {
         id: uid('cat_'),
         module: data.module,
         name: data.name.trim(),
         profile: prof,
-        suggestedSizes: pConfig.suggestedSizes,
-        suggestedUnits: pConfig.suggestedUnits,
+        suggestedSizes: addCatSizes,
+        suggestedUnits: addCatUnits.length > 0 ? addCatUnits : ['PCS'],
       };
       return await posApi.saveCategory(newCat);
     },
@@ -2744,77 +2815,6 @@ export function AddProductView(): React.JSX.Element {
               </div>
             </div>
 
-            {/* ── Sub-Category / Specific Item Type Chips ── */}
-            {availableItemTypes.length > 0 && (
-              <div
-                className={styles.apAccentWrapCard} ref={(el) => { if (el && selectedItemTypeId) el.style.borderColor = `${profileConfig.accentColor || '#0284C7'}60`; }}
-              >
-                <div className={styles.apStyle_27}>
-                  <div className={styles.apStyle_28}>
-                    <span className={styles.apStyle_29}>
-                      Specific Item Type / Sub-Category:
-                    </span>
-                    <span className={styles.apStyle_30}>
-                      (Item select karein taake unit aur pricing type is item k hisaab se set ho)
-                    </span>
-                  </div>
-                  {selectedItemTypeId && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedItemTypeId('');
-                        productForm.setValue('unit', profileConfig.suggestedUnits[0] || 'PCS');
-                      }}
-                      className={styles.apStyle_31}
-                    >
-                      Clear Filter
-                    </button>
-                  )}
-                </div>
-                <div className={styles.apStyle_32}>
-                  {availableItemTypes.map((itemType) => {
-                    const isSelected = selectedItemTypeId === itemType.id;
-                    const accent = profileConfig.accentColor || '#0284C7';
-                    const renderItemTypeIcon = (iconName?: string) => {
-                      const iconStyle = { width: '14px', height: '14px', flexShrink: 0, color: isSelected ? accent : 'inherit' };
-                      switch (iconName) {
-                        case 'Droplets': return <Droplets style={iconStyle} />;
-                        case 'Ruler': return <Ruler style={iconStyle} />;
-                        case 'Wrench': return <Wrench style={iconStyle} />;
-                        case 'Palette': return <Palette style={iconStyle} />;
-                        case 'Shirt': return <Shirt style={iconStyle} />;
-                        case 'Zap': return <Zap style={iconStyle} />;
-                        case 'HeartPulse': return <HeartPulse style={iconStyle} />;
-                        case 'Scale': return <Scale style={iconStyle} />;
-                        case 'Cake': return <Cake style={iconStyle} />;
-                        case 'Sparkles': return <Sparkles style={iconStyle} />;
-                        case 'Footprints': return <Footprints style={iconStyle} />;
-                        case 'Smartphone': return <Smartphone style={iconStyle} />;
-                        case 'Package':
-                        default:
-                          return <Package style={iconStyle} />;
-                      }
-                    };
-                    return (
-                      <button
-                        key={itemType.id}
-                        type="button"
-                        onClick={() => handleSelectItemType(itemType)}
-                        className={mergeClasses(styles.apAccentPillBase, isSelected ? undefined : styles.apAccentPillInactive)} ref={(el) => { if (el && isSelected) { el.style.borderColor = accent; el.style.backgroundColor = `${accent}22`; el.style.color = accent; el.style.boxShadow = `0 2px 8px ${accent}35`; } }}
-                      >
-                        {isSelected ? (
-                          <Checkmark16Filled className={styles.icon14} ref={(el) => { if (el) (el as unknown as HTMLElement).style.color = accent; }} />
-                        ) : (
-                          renderItemTypeIcon(itemType.iconName)
-                        )}
-                        <span ref={(el) => { if (el && isSelected) el.style.color = accent; }}>{itemType.name}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
             {/* Product Name with Autocomplete in Add Mode */}
             <div style={{ position: 'relative' }}>
               <Controller
@@ -2825,14 +2825,7 @@ export function AddProductView(): React.JSX.Element {
                     <CustomInput
                       label="Product Name"
                       required
-                      placeholder={
-                        isPharmacy
-                          ? 'e.g. Panadol 500mg Tablets / Augmentin 625mg'
-                          : (activeItemType?.placeholderName ||
-                            (watchedModule === 'fastfood'
-                              ? 'e.g. Crispy Zinger Burger / Tikka Pizza'
-                              : 'e.g. White Cotton Kurta / Leather Shoes / Whitening Cream / RC Toy Car'))
-                      }
+                      placeholder="Enter product name..."
                       value={field.value || ''}
                       onChange={field.onChange}
                       error={productForm.formState.errors.name?.message}
@@ -2841,14 +2834,7 @@ export function AddProductView(): React.JSX.Element {
                     <ProductAutocomplete
                       label="Product Name"
                       required
-                      placeholder={
-                        isPharmacy
-                          ? 'e.g. Panadol 500mg Tablets / Augmentin 625mg'
-                          : (activeItemType?.placeholderName ||
-                            (watchedModule === 'fastfood'
-                              ? 'e.g. Crispy Zinger Burger / Tikka Pizza'
-                              : 'e.g. White Cotton Kurta / Leather Shoes / Whitening Cream / RC Toy Car'))
-                      }
+                      placeholder="Enter product name..."
                       value={field.value || ''}
                       products={allProducts}
                       onChange={(val) => {
@@ -2877,7 +2863,7 @@ export function AddProductView(): React.JSX.Element {
                   render={({ field }) => (
                     <CustomInput
                       label="Generic / Salt Name (Formula)"
-                      placeholder="e.g. Paracetamol / Acetaminophen / Amoxicillin + Clavulanic Acid"
+                      placeholder="Enter generic or salt formula (optional)"
                       value={field.value || ''}
                       onChange={field.onChange}
                     />
@@ -2894,7 +2880,7 @@ export function AddProductView(): React.JSX.Element {
                 render={({ field }) => (
                   <CustomInput
                     label="Urdu Name / نام اردو میں (اختیاری)"
-                    placeholder="مثلاً: پیناڈول گولیاں / کرسپی زنگر برگر / باسمتی چاول"
+                    placeholder="اردو نام درج کریں (اختیاری)"
                     value={field.value || ''}
                     onChange={field.onChange}
                   />
@@ -2910,7 +2896,7 @@ export function AddProductView(): React.JSX.Element {
                 render={({ field }) => (
                   <CustomInput
                     label="Description (Optional)"
-                    placeholder="e.g. Pure wash-and-wear gents stitched kurta / Handmade leather shoes"
+                    placeholder="Enter item details, pack info, or notes (optional)"
                     value={field.value || ''}
                     onChange={field.onChange}
                   />
@@ -2934,7 +2920,7 @@ export function AddProductView(): React.JSX.Element {
               <div className={styles.pricingTypeRow}>
                 {(watchedModule === 'fastfood'
                   ? PRICING_TYPES_FASTFOOD
-                  : getPricingTypesForProfile(detectedProfile, watchedCategory, false)
+                  : getPricingTypesForProfile(detectedProfile, watchedCategory, false, activeCategoryObj)
                 ).map((pt) => {
                   const Icon = pt.icon;
                   const isSelected = pricingType === pt.id;
@@ -4390,7 +4376,7 @@ export function AddProductView(): React.JSX.Element {
                           label={pricingType === 'perkg' || pricingType === 'amountse' ? 'Rate per 1 KG (PKR)' : 'Selling Price (PKR)'}
                           required
                           type="number"
-                          placeholder={pricingType === 'perkg' || pricingType === 'amountse' ? 'e.g. 600' : 'e.g. 550'}
+                          placeholder="0"
                           value={field.value !== undefined ? String(field.value) : ''}
                           onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
                           error={productForm.formState.errors.price?.message}
@@ -4407,7 +4393,7 @@ export function AddProductView(): React.JSX.Element {
                         <CustomInput
                           label={pricingType === 'perkg' || pricingType === 'amountse' ? 'Cost Price per KG (PKR)' : 'Cost Price (PKR - Optional)'}
                           type="number"
-                          placeholder={pricingType === 'perkg' || pricingType === 'amountse' ? 'e.g. 450' : 'e.g. 380'}
+                          placeholder="0"
                           value={field.value !== undefined ? String(field.value) : ''}
                           onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
                           error={productForm.formState.errors.costPrice?.message}
@@ -4452,11 +4438,6 @@ export function AddProductView(): React.JSX.Element {
                                   ? <>Current inventory stock: <strong>{editingProductData?.openingStock ?? 0}</strong> (Adjust via Stock In / Inventory)</>
                                   : <>Initial stock: <strong>0</strong> (Add via Stock In)</>}
                               </span>
-                              {watchedCategory && (
-                                <span className={styles.apStyle_103}>
-                                  Category &quot;{watchedCategory}&quot;: {categoryStockInfo.totalStock} in stock ({categoryStockInfo.count} items)
-                                </span>
-                              )}
                             </div>
                           </div>
                         )}
@@ -4522,11 +4503,6 @@ export function AddProductView(): React.JSX.Element {
                                 ? <>Current inventory stock: <strong>{editingProductData?.openingStock ?? 0}</strong> (Adjust via Stock In / Inventory)</>
                                 : <>Initial stock: <strong>0</strong> (Add via Stock In)</>}
                             </span>
-                            {watchedCategory && (
-                              <span className={styles.apStyle_103}>
-                                Category &quot;{watchedCategory}&quot;: {categoryStockInfo.totalStock} in stock ({categoryStockInfo.count} items)
-                              </span>
-                            )}
                           </div>
                         </div>
                       )}
@@ -4642,13 +4618,15 @@ export function AddProductView(): React.JSX.Element {
             {(() => {
               const unitsToDisplay = (pricingType === 'perkg' || pricingType === 'amountse')
                 ? ['KG', 'Gram', 'Liter', 'ML', 'PACK']
-                : activeItemType
-                  ? activeItemType.suggestedUnits
-                  : (detectedProfile === 'hardware' && isSanitaryCategory(watchedCategory || ''))
-                    ? ['PCS', 'SET', 'FEET', 'LENGTH', 'RFT', 'INCH', 'ROLL', 'TUBE', 'PACK', 'DOZEN', 'PAIR', 'METER']
-                    : (detectedProfile === 'hardware' && /paint|distemper|color|coating/i.test(watchedCategory || ''))
-                      ? ['GALLON', 'QUARTER', 'BALTI', 'LITER', 'KG', 'PCS']
-                      : profileConfig.suggestedUnits;
+                : activeCategoryObj?.suggestedUnits && activeCategoryObj.suggestedUnits.length > 0
+                  ? activeCategoryObj.suggestedUnits
+                  : activeItemType
+                    ? activeItemType.suggestedUnits
+                    : (detectedProfile === 'hardware' && isSanitaryCategory(watchedCategory || ''))
+                      ? ['PCS', 'SET', 'FEET', 'LENGTH', 'RFT', 'INCH', 'ROLL', 'TUBE', 'PACK', 'DOZEN', 'PAIR', 'METER']
+                      : (detectedProfile === 'hardware' && /paint|distemper|color|coating/i.test(watchedCategory || ''))
+                        ? ['GALLON', 'QUARTER', 'BALTI', 'LITER', 'KG', 'PCS']
+                        : profileConfig.suggestedUnits;
 
               if (unitsToDisplay.length === 0) return null;
 
@@ -4665,7 +4643,16 @@ export function AddProductView(): React.JSX.Element {
                           key={u}
                           type="button"
                           onClick={() => productForm.setValue('unit', u)}
-                          className={mergeClasses(styles.presetChip, styles.apAccentBoxBase, isSelected ? undefined : styles.apAccentBoxInactive)} ref={(el) => { if (el && isSelected) { el.style.borderColor = profileConfig.accentColor; el.style.backgroundColor = `${profileConfig.accentColor}25`; el.style.color = profileConfig.accentColor; } }}
+                          className={mergeClasses(styles.presetChip, styles.apAccentBoxBase, isSelected ? undefined : styles.apAccentBoxInactive)}
+                          style={
+                            isSelected
+                              ? {
+                                  borderColor: profileConfig.accentColor,
+                                  backgroundColor: `${profileConfig.accentColor}25`,
+                                  color: profileConfig.accentColor,
+                                }
+                              : undefined
+                          }
                         >
                           {u}
                         </button>
@@ -4679,12 +4666,22 @@ export function AddProductView(): React.JSX.Element {
             {/* ── Custom Product Variants & Size Matrix Section (Only when Custom Variants is selected) ── */}
             {pricingType === 'custom' && (
               <div
-                className={mergeClasses(styles.variantSectionBox, styles.apAccentWrapCard)} ref={(el) => { if (el && (hasVariants || profileConfig.suggestedSizes.length > 0)) { el.style.borderColor = `${profileConfig.accentColor}44`; el.style.backgroundColor = `${profileConfig.accentColor}08`; } }}
+                className={mergeClasses(styles.variantSectionBox, styles.apAccentWrapCard)}
+                style={
+                  hasVariants || profileConfig.suggestedSizes.length > 0
+                    ? { borderColor: `${profileConfig.accentColor}44`, backgroundColor: `${profileConfig.accentColor}08` }
+                    : undefined
+                }
               >
                 <div className={styles.variantHeaderRow}>
                   <div className={styles.variantHeaderLeft}>
                     <span
-                      className={mergeClasses(styles.variantProfileTag, styles.apCategoryBadgeBase)} ref={(el) => { if (el) { el.style.backgroundColor = `${profileConfig.accentColor}22`; el.style.color = profileConfig.accentColor; el.style.borderColor = `${profileConfig.accentColor}44`; } }}
+                      className={mergeClasses(styles.variantProfileTag, styles.apCategoryBadgeBase)}
+                      style={{
+                        backgroundColor: `${profileConfig.accentColor}22`,
+                        color: profileConfig.accentColor,
+                        borderColor: `${profileConfig.accentColor}44`,
+                      }}
                     >
                       {profileConfig.shortTag}
                     </span>
@@ -4699,36 +4696,52 @@ export function AddProductView(): React.JSX.Element {
                     icon={<Add20Regular />}
                     onClick={handleAddCustomVariant}
                     className={styles.variantCustomBtn}
-                    ref={(el) => { if (el) el.style.color = profileConfig.accentColor; }}
+                    style={{ color: profileConfig.accentColor }}
                   >
                     + Custom Variant
                   </Button>
                 </div>
 
                 {/* Size Suggestion Chips */}
-                {profileConfig.suggestedSizes.length > 0 && (
-                  <div>
-                    <Caption1 className={styles.variantChipsCaption}>
-                      Click sizes to add to inventory matrix:
-                    </Caption1>
-                    <div className={styles.variantChipsWrap}>
-                      {profileConfig.suggestedSizes.map((size) => {
-                        const isSelected = variants.some((v) => v.label.toLowerCase() === size.toLowerCase());
-                        return (
-                          <button
-                            key={size}
-                            type="button"
-                            onClick={() => handleToggleSize(size)}
-                            className={mergeClasses(styles.variantChipBtn, styles.apAccentBoxBase, isSelected ? undefined : styles.apAccentBoxInactive)} ref={(el) => { if (el && isSelected) { el.style.borderColor = profileConfig.accentColor; el.style.backgroundColor = `${profileConfig.accentColor}22`; el.style.color = profileConfig.accentColor; } }}
-                          >
-                            <span>{size}</span>
-                            {isSelected && <Checkmark16Filled className={styles.apStyle_114} />}
-                          </button>
-                        );
-                      })}
+                {(() => {
+                  const chipSizes =
+                    activeCategoryObj?.suggestedSizes && activeCategoryObj.suggestedSizes.length > 0
+                      ? activeCategoryObj.suggestedSizes
+                      : profileConfig.suggestedSizes;
+                  if (chipSizes.length === 0) return null;
+                  return (
+                    <div>
+                      <Caption1 className={styles.variantChipsCaption}>
+                        Click sizes to add to inventory matrix:
+                      </Caption1>
+                      <div className={styles.variantChipsWrap}>
+                        {chipSizes.map((size) => {
+                          const isSelected = variants.some((v) => v.label.toLowerCase() === size.toLowerCase());
+                          return (
+                            <button
+                              key={size}
+                              type="button"
+                              onClick={() => handleToggleSize(size)}
+                              className={mergeClasses(styles.variantChipBtn, styles.apAccentBoxBase, isSelected ? undefined : styles.apAccentBoxInactive)}
+                              style={
+                                isSelected
+                                  ? {
+                                      borderColor: profileConfig.accentColor,
+                                      backgroundColor: `${profileConfig.accentColor}22`,
+                                      color: profileConfig.accentColor,
+                                    }
+                                  : undefined
+                              }
+                            >
+                              <span>{size}</span>
+                              {isSelected && <Checkmark16Filled className={styles.apStyle_114} />}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* Variants Matrix Table */}
                 {variants.length > 0 && (
@@ -5166,7 +5179,7 @@ export function AddProductView(): React.JSX.Element {
                         label="Category Name"
                         required
                         autoFocus
-                        placeholder="e.g. Dvr, Cameras, Accessories..."
+                        placeholder="Enter category name..."
                         value={field.value}
                         onChange={(e) => field.onChange(e.target.value)}
                         error={categoryForm.formState.errors.name?.message}
@@ -5191,38 +5204,15 @@ export function AddProductView(): React.JSX.Element {
                 )}
               </div>
 
-              {/* 4. Sab Se Neechay: Preset Units & Sizes preview */}
-              {addCatProfileConfig && (
-                <div className={styles.apStyle_134}>
-                  {addCatProfileConfig.suggestedUnits && addCatProfileConfig.suggestedUnits.length > 0 && (
-                    <div className={styles.apStyle_135}>
-                      <span className={styles.apStyle_136}>Preset Units:</span>
-                      {addCatProfileConfig.suggestedUnits.map((unit) => (
-                        <span
-                          key={unit}
-                          className={styles.apRemBadgeStroke1}
-                        >
-                          {unit}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  {addCatProfileConfig.suggestedSizes && addCatProfileConfig.suggestedSizes.length > 0 && (
-                    <div className={styles.apStyle_135}>
-                      <span className={styles.apStyle_136}>Preset Sizes:</span>
-                      {addCatProfileConfig.suggestedSizes.map((size) => (
-                        <span
-                          key={size}
-                          className={styles.apCategoryBadgeBase} ref={(el) => { if (el) { el.style.backgroundColor = `${addCatProfileConfig.accentColor}18`; el.style.borderColor = `${addCatProfileConfig.accentColor}40`; el.style.color = addCatProfileConfig.accentColor; } }}
-                        >
-                          {size}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
+              {/* 4. Selectable Units & Variants for this Category */}
+              <CategoryUnitsVariantsPicker
+                selectedUnits={addCatUnits}
+                onChangeUnits={setAddCatUnits}
+                selectedSizes={addCatSizes}
+                onChangeSizes={setAddCatSizes}
+                profileSuggestedUnits={addCatProfileConfig?.suggestedUnits || []}
+                profileSuggestedSizes={addCatProfileConfig?.suggestedSizes || []}
+              />
             </div>
 
             {/* Modal Actions */}

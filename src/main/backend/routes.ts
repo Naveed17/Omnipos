@@ -319,7 +319,7 @@ export function sanitizeProduct(raw: any) {
 
 export function sanitizeCategory(raw: any) {
   if (!raw || typeof raw !== 'object') return {};
-  const allowed = ['id', 'module', 'name', 'color', 'icon', 'displayOrder', 'profile'];
+  const allowed = ['id', 'module', 'name', 'color', 'icon', 'displayOrder', 'profile', 'suggestedUnits', 'suggestedSizes'];
   const out: any = {};
   for (const k of allowed) {
     if (raw[k] === undefined) continue;
@@ -329,11 +329,32 @@ export function sanitizeCategory(raw: any) {
       out[k] = raw[k] === null || raw[k] === '' ? null : String(raw[k]).slice(0, 40);
     } else if (k === 'color' || k === 'icon') {
       out[k] = raw[k] === null ? null : String(raw[k]).slice(0, 40);
+    } else if (k === 'suggestedUnits' || k === 'suggestedSizes') {
+      out[k] = Array.isArray(raw[k]) ? JSON.stringify(raw[k]) : typeof raw[k] === 'string' ? raw[k] : null;
     } else {
       out[k] = raw[k];
     }
   }
   return out;
+}
+
+function decodeCategory(c: any) {
+  if (!c || typeof c !== 'object') return c;
+  const parseArr = (v: unknown): string[] | undefined => {
+    if (Array.isArray(v)) return v.map(String);
+    if (typeof v === 'string' && v.trim()) {
+      try {
+        const parsed = JSON.parse(v);
+        if (Array.isArray(parsed)) return parsed.map(String);
+      } catch {}
+    }
+    return undefined;
+  };
+  return {
+    ...c,
+    suggestedUnits: parseArr(c.suggestedUnits),
+    suggestedSizes: parseArr(c.suggestedSizes),
+  };
 }
 
 export function registerRoutes(app: Express): void {
@@ -862,7 +883,7 @@ export function registerRoutes(app: Express): void {
       const module = req.query.module as string | undefined;
       const where = module ? { module } : {};
       const categories = await db.category.findMany({ where, orderBy: [{ displayOrder: 'asc' }, { name: 'asc' }] });
-      res.json(categories);
+      res.json(categories.map(decodeCategory));
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -890,7 +911,7 @@ export function registerRoutes(app: Express): void {
         }
         return updated;
       });
-      res.json(cat);
+      res.json(decodeCategory(cat));
     } catch (err: any) {
       console.error('[API POST /api/categories] Error:', err.message);
       res.status(err?.status || 500).json({ error: err.message });
@@ -943,6 +964,184 @@ export function registerRoutes(app: Express): void {
     } catch (err: any) {
       console.error('[API POST /api/sync/flush-all] Error:', err.message);
       res.status(500).json({ error: err.message });
+    }
+  });
+
+  // ── Bulk Import Catalog (JSON / CSV Export-Import) ──
+  app.post('/api/products/bulk-import', async (req: Request, res: Response) => {
+    try {
+      const {
+        products: rawProducts = [],
+        categories: rawCategories = [],
+        duplicateMode = 'skip',
+        resetStock = true,
+      } = req.body || {};
+
+      if (!Array.isArray(rawProducts)) {
+        return res.status(400).json({ error: 'products array is required' });
+      }
+
+      const by = requestUser(req)?.name || 'Bulk Import';
+
+      const result = await db.$transaction(async (tx: any) => {
+        // 1. Auto-create missing categories (from both explicit categories[] and product.category)
+        const existingCats = await tx.category.findMany();
+        const catSet = new Set(
+          existingCats.map((c: any) => `${String(c.module || 'minimart')}::${String(c.name || '').trim().toLowerCase()}`)
+        );
+        let categoriesCreated = 0;
+
+        const ensureCategory = async (name: string, module: string, extra?: any) => {
+          const cleanName = String(name || '').trim();
+          if (!cleanName) return;
+          const cleanMod = module === 'fastfood' ? 'fastfood' : 'minimart';
+          const key = `${cleanMod}::${cleanName.toLowerCase()}`;
+          if (catSet.has(key)) return;
+          catSet.add(key);
+          const safeCat = sanitizeCategory({
+            name: cleanName,
+            module: cleanMod,
+            color: extra?.color || '#E51937',
+            icon: extra?.icon || 'Tag',
+            displayOrder: extra?.displayOrder ?? 0,
+            profile: extra?.profile || null,
+          });
+          const catId = `cat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          await tx.category.create({ data: { ...safeCat, id: catId } });
+          categoriesCreated++;
+        };
+
+        for (const c of Array.isArray(rawCategories) ? rawCategories : []) {
+          if (c && c.name) await ensureCategory(c.name, c.module || 'minimart', c);
+        }
+
+        // 2. Build duplicate lookup maps from active products
+        const existingProducts = await tx.product.findMany({ where: { archivedAt: null } });
+        const bySku = new Map<string, any>();
+        const byBarcode = new Map<string, any>();
+        const byNameMod = new Map<string, any>();
+
+        for (const ep of existingProducts) {
+          if (ep.skuCode) bySku.set(String(ep.skuCode).trim().toLowerCase(), ep);
+          if (ep.barcode) byBarcode.set(String(ep.barcode).trim().toLowerCase(), ep);
+          if (ep.name) byNameMod.set(`${ep.module || 'minimart'}::${String(ep.name).trim().toLowerCase()}`, ep);
+        }
+
+        let created = 0;
+        let updated = 0;
+        let skipped = 0;
+        const errors: string[] = [];
+
+        for (let idx = 0; idx < rawProducts.length; idx++) {
+          const rawP = rawProducts[idx];
+          if (!rawP || !String(rawP.name || '').trim()) {
+            skipped++;
+            continue;
+          }
+
+          const cleanMod = rawP.module === 'fastfood' ? 'fastfood' : 'minimart';
+          if (rawP.category) {
+            await ensureCategory(rawP.category, cleanMod);
+          }
+
+          const safeData = sanitizeProduct({
+            ...rawP,
+            module: cleanMod,
+            name: String(rawP.name).trim(),
+            price: Number(rawP.price) || 0,
+          });
+
+          // Handle resetStock option (recommended when cloning catalog to a new client)
+          if (resetStock) {
+            safeData.openingStock = safeData.openingStock === null ? null : 0;
+            safeData.batchNumber = null;
+            safeData.expiryDate = null;
+            if (safeData.variants) {
+              try {
+                const parsedVars = typeof safeData.variants === 'string' ? JSON.parse(safeData.variants) : safeData.variants;
+                if (Array.isArray(parsedVars)) {
+                  safeData.variants = JSON.stringify(
+                    parsedVars.map((v: any) => ({
+                      ...v,
+                      stock: v.stock === null || v.stock === undefined ? v.stock : 0,
+                    }))
+                  );
+                }
+              } catch {}
+            }
+          }
+
+          const skuKey = safeData.skuCode ? String(safeData.skuCode).trim().toLowerCase() : '';
+          const barKey = safeData.barcode ? String(safeData.barcode).trim().toLowerCase() : '';
+          const nameKey = `${cleanMod}::${String(safeData.name).trim().toLowerCase()}`;
+
+          const matched = (skuKey && bySku.get(skuKey)) || (barKey && byBarcode.get(barKey)) || byNameMod.get(nameKey);
+
+          if (matched) {
+            if (duplicateMode === 'skip') {
+              skipped++;
+              continue;
+            }
+            // Update existing product while keeping its ID and current stock ledger intact
+            try {
+              await updateProductKeepingStock(tx, matched, safeData, false);
+              updated++;
+            } catch (uErr: any) {
+              errors.push(`${safeData.name}: ${uErr.message}`);
+            }
+            continue;
+          }
+
+          // Create new product with fresh unique ID
+          const newId = `prod_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+          const opening =
+            !resetStock && safeData.openingStock !== null && safeData.openingStock !== undefined
+              ? Math.max(0, Number(safeData.openingStock) || 0)
+              : null;
+
+          try {
+            const createdProd = await tx.product.create({
+              data: {
+                ...safeData,
+                id: newId,
+                openingStock: safeData.openingStock === null ? null : 0,
+                updatedAt: new Date(),
+              },
+            });
+
+            if (opening && opening > 0) {
+              await createMovementTx(tx, {
+                id: `open_${newId}`,
+                type: 'in',
+                module: cleanMod,
+                productId: newId,
+                productName: safeData.name,
+                quantity: opening,
+                unitCost: Number(safeData.costPrice) > 0 ? Number(safeData.costPrice) : null,
+                reason: 'Opening Stock',
+                note: 'Imported via Bulk Catalog Import',
+                batchNumber: safeData.batchNumber || null,
+                expiryDate: safeData.expiryDate || null,
+                createdBy: by,
+              });
+            }
+
+            if (skuKey) bySku.set(skuKey, createdProd);
+            if (barKey) byBarcode.set(barKey, createdProd);
+            byNameMod.set(nameKey, createdProd);
+            created++;
+          } catch (cErr: any) {
+            errors.push(`${safeData.name}: ${cErr.message}`);
+          }
+        }
+
+        return { ok: true, created, updated, skipped, categoriesCreated, errors };
+      });
+
+      return res.json(result);
+    } catch (err: any) {
+      console.error('[API POST /api/products/bulk-import] Error:', err.message);
+      return res.status(500).json({ error: err.message });
     }
   });
 

@@ -643,7 +643,7 @@ export function InventoryView(): React.JSX.Element {
                         id="stockInProductName"
                         label="Product / Item Name"
                         required
-                        placeholder="Search or type product (e.g. Zinger, Burger, Oil Filter)..."
+                        placeholder="Search or type product name, SKU, or barcode..."
                         value={field.value || ''}
                         onChange={(name, prod) => {
                           field.onChange(name);
@@ -772,7 +772,7 @@ export function InventoryView(): React.JSX.Element {
                         id="stockOutProductName"
                         label="Product / Item Name"
                         required
-                        placeholder="Search or type product (e.g. Zinger, Burger, Oil Filter)..."
+                        placeholder="Search or type product name, SKU, or barcode..."
                         value={field.value || ''}
                         onChange={(name, prod) => {
                           field.onChange(name);

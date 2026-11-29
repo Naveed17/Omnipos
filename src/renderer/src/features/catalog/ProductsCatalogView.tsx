@@ -34,6 +34,7 @@ import {
   BuildingRetail24Regular,
   Tag20Regular,
   ArrowUpload20Regular,
+  ArrowDownload20Regular,
   Dismiss16Regular,
   Image20Regular,
   Grid20Regular,
@@ -60,6 +61,7 @@ import { getStockStatus, lowStockLimit } from '@/lib/stockStatus';
 import { belowCostWarning, marginPercent } from '@/lib/pricing';
 import { useAuth } from '@/features/auth/AuthContext';
 import { Pager, usePaged } from '@/components/common/Pager';
+import { CatalogImportExportModal } from './CatalogImportExportModal';
 
 /* ── Initials Monogram Helper ────────────────────────────────────────── */
 function initials(name: string): string {
@@ -198,6 +200,7 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
     },
   });
   const [isCatCustomName, setIsCatCustomName] = useState(false);
+  const [importExportMode, setImportExportMode] = useState<'export' | 'import' | null>(null);
 
   // Watch selected module in product dialog to filter category choices & live preview
   const watchedModule = productForm.watch('module');
@@ -502,6 +505,22 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
                 Categories
               </Button>
             )}
+            <Button
+              appearance="secondary"
+              icon={<ArrowDownload20Regular />}
+              onClick={() => setImportExportMode('export')}
+              title="Download products as JSON or Excel CSV"
+            >
+              Export
+            </Button>
+            <Button
+              appearance="secondary"
+              icon={<ArrowUpload20Regular />}
+              onClick={() => setImportExportMode('import')}
+              title="Upload products from JSON or Excel CSV"
+            >
+              Import
+            </Button>
             {/* One accent (primary) command per page */}
             <Button
               appearance="primary"
@@ -1355,7 +1374,7 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
                         <CustomInput
                           label="Item / Product Name"
                           required
-                          placeholder="e.g. Crispy Zinger Burger, Super Basmati Rice, or Fresh Milk"
+                          placeholder="Enter product name..."
                           value={field.value || ''}
                           onChange={field.onChange}
                           error={productForm.formState.errors.name?.message}
@@ -1372,7 +1391,7 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
                       render={({ field }) => (
                         <CustomInput
                           label="Urdu Name / نام اردو میں (اختیاری)"
-                          placeholder="مثلاً: کرسپی زنگر برگر یا باسمتی چاول"
+                          placeholder="اردو نام درج کریں (اختیاری)"
                           value={field.value || ''}
                           onChange={field.onChange}
                         />
@@ -1913,6 +1932,15 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
           </form>
         </DialogSurface>
       </Dialog>
+
+      <CatalogImportExportModal
+        mode={importExportMode}
+        onClose={() => setImportExportMode(null)}
+        allProducts={activeProducts}
+        filteredProducts={activeTab === 'all' ? activeProducts : filteredProducts}
+        categories={categories}
+        scopeLabel={activeTab === 'all' ? 'all' : activeTab}
+      />
     </div>
   );
 }

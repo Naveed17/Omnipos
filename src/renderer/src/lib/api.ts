@@ -696,6 +696,91 @@ export const posApi = {
     return decodedProduct;
   },
 
+  async bulkImportCatalog(payload: {
+    products: Partial<Product>[];
+    categories?: Partial<Category>[];
+    duplicateMode: 'skip' | 'update';
+    resetStock: boolean;
+  }): Promise<{ ok: boolean; created: number; updated: number; skipped: number; categoriesCreated: number; errors?: string[] }> {
+    const encodedProducts = payload.products.map((raw) => {
+      const p = decodeProductVariants(raw as Product);
+      return {
+        ...p,
+        description: encodeProductVariants(p.description, p.variants, p.pricingType),
+      };
+    });
+
+    const res = await quoteBackend('/api/products/bulk-import', {
+      method: 'POST',
+      body: JSON.stringify({
+        products: encodedProducts,
+        categories: payload.categories || [],
+        duplicateMode: payload.duplicateMode,
+        resetStock: payload.resetStock,
+      }),
+    });
+
+    if (res) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || `Bulk import failed (${res.status})`);
+      }
+      // Refresh local Dexie + storage caches from backend
+      await Promise.all([this.fetchProducts(), this.fetchCategories()]).catch(() => {});
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('pos_inventory_updated'));
+      return data;
+    }
+
+    // Offline fallback if backend is unreachable
+    let created = 0;
+    let updated = 0;
+    let skipped = 0;
+    const existing = await this.fetchProducts();
+    const bySku = new Map(existing.filter((p) => p.skuCode).map((p) => [String(p.skuCode).trim().toLowerCase(), p]));
+    const byNameMod = new Map(existing.map((p) => [`${p.module}::${p.name.trim().toLowerCase()}`, p]));
+    const toPut: Product[] = [];
+
+    for (let i = 0; i < encodedProducts.length; i++) {
+      const item = encodedProducts[i];
+      if (!item.name) {
+        skipped++;
+        continue;
+      }
+      const mod = item.module === 'fastfood' ? 'fastfood' : 'minimart';
+      const skuKey = item.skuCode ? String(item.skuCode).trim().toLowerCase() : '';
+      const nameKey = `${mod}::${String(item.name).trim().toLowerCase()}`;
+      const match = (skuKey && bySku.get(skuKey)) || byNameMod.get(nameKey);
+
+      if (match) {
+        if (payload.duplicateMode === 'skip') {
+          skipped++;
+          continue;
+        }
+        toPut.push(decodeProductVariants({ ...match, ...item, id: match.id, openingStock: match.openingStock } as Product));
+        updated++;
+      } else {
+        const newProd = decodeProductVariants({
+          ...item,
+          id: `prod_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+          module: mod,
+          openingStock: payload.resetStock ? (item.openingStock === null ? null : 0) : (item.openingStock ?? 0),
+          isAvailable: item.isAvailable !== false,
+        } as Product);
+        toPut.push(newProd);
+        created++;
+      }
+    }
+
+    if (toPut.length > 0) {
+      await offlineDb.products.bulkPut(toPut).catch(() => {});
+      const merged = [...toPut, ...existing.filter((e) => !toPut.some((n) => n.id === e.id))];
+      storage.setList(KEYS.products, merged);
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('pos_inventory_updated'));
+    }
+
+    return { ok: true, created, updated, skipped, categoriesCreated: 0 };
+  },
+
   async deleteProduct(id: string): Promise<{ archived: boolean }> {
     const res = await quoteBackend(`/api/products/${encodeURIComponent(id)}`, { method: 'DELETE' });
     if (!res) throw new Error('Removing an item needs the backend. Check the connection and try again.');

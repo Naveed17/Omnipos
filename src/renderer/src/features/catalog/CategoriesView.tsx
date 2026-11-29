@@ -86,6 +86,10 @@ import {
   getAccentIconStyle,
   getAccentBadgeStyle,
 } from './categories.styles';
+import {
+  CategoryUnitsVariantsPicker,
+  getDefaultCategoryUnitsAndSizes,
+} from './CategoryUnitsVariantsPicker';
 
 function renderProfileIcon(iconName: string, size = 18, color?: string) {
   const props = { size, color, strokeWidth: 2 };
@@ -109,9 +113,13 @@ export function CategoriesView(): React.JSX.Element {
   const styles = useCategoriesStyles();
   const queryClient = useQueryClient();
   const { notifySuccess, notifyError, notifyWarning } = useAppToast();
-  // Rename / delete-with-move
+  // Rename / edit units & variants / delete-with-move
   const [renameCat, setRenameCat] = useState<Category | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [editUnits, setEditUnits] = useState<string[]>(['PCS']);
+  const [editSizes, setEditSizes] = useState<string[]>([]);
+  const [draftUnits, setDraftUnits] = useState<string[]>(['PCS']);
+  const [draftSizes, setDraftSizes] = useState<string[]>([]);
   const [deletingCat, setDeletingCat] = useState<Category | null>(null);
   const [moveTarget, setMoveTarget] = useState('');
   const [isBusy, setIsBusy] = useState(false);
@@ -162,14 +170,13 @@ export function CategoriesView(): React.JSX.Element {
 
   const createCategoryMutation = useMutation({
     mutationFn: async (data: CategoryFormData) => {
-      const pConfig = CATEGORY_PROFILES[data.profile] || CATEGORY_PROFILES.standard;
       const newCat: Category = {
         id: uid('cat_'),
         module: data.module,
         name: data.name.trim(),
         profile: data.profile,
-        suggestedSizes: pConfig.suggestedSizes,
-        suggestedUnits: pConfig.suggestedUnits,
+        suggestedSizes: draftSizes,
+        suggestedUnits: draftUnits.length > 0 ? draftUnits : ['PCS'],
       };
       return await posApi.saveCategory(newCat);
     },
@@ -212,7 +219,15 @@ export function CategoriesView(): React.JSX.Element {
   }, [watchedCategoryModule, businessProfiles]);
 
   const watchedCategoryProfile = categoryForm.watch('profile') || (watchedCategoryModule === 'fastfood' ? 'food' : 'standard');
+  const watchedCategoryName = categoryForm.watch('name') || '';
   const currentProfileConfig = CATEGORY_PROFILES[watchedCategoryProfile as CategoryProfile] || CATEGORY_PROFILES.standard;
+
+  useEffect(() => {
+    if (!isDialogOpen) return;
+    const defaults = getDefaultCategoryUnitsAndSizes(watchedCategoryName, watchedCategoryProfile as CategoryProfile);
+    setDraftUnits(defaults.units);
+    setDraftSizes(defaults.sizes);
+  }, [isDialogOpen, watchedCategoryName, watchedCategoryProfile]);
 
   // Target Store Module options derived strictly from active license modules & businessProfiles
   const moduleOptions = storeMod.moduleOptions;
@@ -323,10 +338,19 @@ export function CategoriesView(): React.JSX.Element {
     }
   };
 
+  const openEditCategory = (cat: Category) => {
+    const activeProf = detectCategoryProfile(cat.name, cat.profile);
+    const defaults = getDefaultCategoryUnitsAndSizes(cat.name, activeProf);
+    setRenameCat(cat);
+    setRenameValue(cat.name);
+    setEditUnits(cat.suggestedUnits && cat.suggestedUnits.length > 0 ? [...cat.suggestedUnits] : defaults.units);
+    setEditSizes(cat.suggestedSizes !== undefined ? [...cat.suggestedSizes] : defaults.sizes);
+  };
+
   const confirmRename = async () => {
     if (!renameCat) return;
     const name = renameValue.trim();
-    if (!name || name === renameCat.name) {
+    if (!name) {
       setRenameCat(null);
       return;
     }
@@ -338,12 +362,17 @@ export function CategoriesView(): React.JSX.Element {
     setIsBusy(true);
     try {
       const count = countFor(renameCat);
-      await posApi.saveCategory({ ...renameCat, name });
+      await posApi.saveCategory({
+        ...renameCat,
+        name,
+        suggestedUnits: editUnits.length > 0 ? editUnits : ['PCS'],
+        suggestedSizes: editSizes,
+      });
       await refreshAll();
-      notifySuccess(`Renamed to "${name}"${count ? `; ${count} item(s) moved with it` : ''}.`);
+      notifySuccess(`Category "${name}" updated${name !== renameCat.name && count ? `; ${count} item(s) moved with it` : ''}.`);
       setRenameCat(null);
     } catch (err: any) {
-      notifyError(err?.message || 'Could not rename the category');
+      notifyError(err?.message || 'Could not update the category');
     } finally {
       setIsBusy(false);
     }
@@ -436,12 +465,9 @@ export function CategoriesView(): React.JSX.Element {
                       size="small"
                       appearance="subtle"
                       icon={<Edit20Regular />}
-                      onClick={() => {
-                        setRenameCat(cat);
-                        setRenameValue(cat.name);
-                      }}
-                      title="Rename category (its items move with it)"
-                      aria-label={`Rename ${cat.name}`}
+                      onClick={() => openEditCategory(cat)}
+                      title="Edit category, units & variants"
+                      aria-label={`Edit ${cat.name}`}
                     />
                     <Button
                       size="small"
@@ -515,12 +541,9 @@ export function CategoriesView(): React.JSX.Element {
                       size="small"
                       appearance="subtle"
                       icon={<Edit20Regular />}
-                      onClick={() => {
-                        setRenameCat(cat);
-                        setRenameValue(cat.name);
-                      }}
-                      title="Rename category (its items move with it)"
-                      aria-label={`Rename ${cat.name}`}
+                      onClick={() => openEditCategory(cat)}
+                      title="Edit category, units & variants"
+                      aria-label={`Edit ${cat.name}`}
                     />
                     <Button
                       size="small"
@@ -659,7 +682,7 @@ export function CategoriesView(): React.JSX.Element {
                         label="Category Name"
                         required
                         autoFocus
-                        placeholder="e.g. Formal Shoes, Burgers..."
+                        placeholder="Enter category name..."
                         value={field.value}
                         onChange={(e) => field.onChange(e.target.value)}
                         error={categoryForm.formState.errors.name?.message}
@@ -684,35 +707,15 @@ export function CategoriesView(): React.JSX.Element {
                 )}
               </div>
 
-              {/* 4. Sab Se Neechay: Preset Units & Sizes preview */}
-              {currentProfileConfig && (
-                <div className={styles.presetInfoBox}>
-                  {currentProfileConfig.suggestedUnits && currentProfileConfig.suggestedUnits.length > 0 && (
-                    <div className={styles.presetChipRow}>
-                      <span className={styles.presetChipLabel}>Preset Units:</span>
-                      {currentProfileConfig.suggestedUnits.map((unit) => (
-                        <span
-                          key={unit}
-                          className={styles.presetUnitChip}
-                        >
-                          {unit}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  {currentProfileConfig.suggestedSizes && currentProfileConfig.suggestedSizes.length > 0 && (
-                    <div className={styles.presetChipRow}>
-                      <span className={styles.presetChipLabel}>Preset Sizes:</span>
-                      {currentProfileConfig.suggestedSizes.map((size) => (
-                        <span key={size} className={styles.presetUnitChip}>
-                          {size}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
+              {/* 4. Selectable Units & Variants for this Category */}
+              <CategoryUnitsVariantsPicker
+                selectedUnits={draftUnits}
+                onChangeUnits={setDraftUnits}
+                selectedSizes={draftSizes}
+                onChangeSizes={setDraftSizes}
+                profileSuggestedUnits={currentProfileConfig?.suggestedUnits || []}
+                profileSuggestedSizes={currentProfileConfig?.suggestedSizes || []}
+              />
             </div>
 
             {/* Modal Actions */}
@@ -738,23 +741,39 @@ export function CategoriesView(): React.JSX.Element {
         </DialogSurface>
       </Dialog>
       <Dialog open={!!renameCat} onOpenChange={(_, d) => !d.open && setRenameCat(null)}>
-        <DialogSurface style={{ maxWidth: 440 }}>
+        <DialogSurface style={{ maxWidth: 560, width: '94vw' }}>
           <DialogBody>
-            <DialogTitle>Rename category</DialogTitle>
-            <DialogContent>
-              <CustomInput label="Category name" value={renameValue} onChange={(e) => setRenameValue(e.target.value)} autoFocus />
-              {renameCat && countFor(renameCat) > 0 && (
-                <Caption1 style={{ display: 'block', marginTop: 8, color: tokens.colorNeutralForeground3 }}>
-                  Its {countFor(renameCat)} item(s) move to the new name.
-                </Caption1>
-              )}
+            <DialogTitle>Edit Category, Units &amp; Variants</DialogTitle>
+            <DialogContent style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div>
+                <CustomInput label="Category name" value={renameValue} onChange={(e) => setRenameValue(e.target.value)} autoFocus />
+                {renameCat && renameValue.trim() && renameValue.trim() !== renameCat.name && countFor(renameCat) > 0 && (
+                  <Caption1 style={{ display: 'block', marginTop: 6, color: tokens.colorNeutralForeground3 }}>
+                    Its {countFor(renameCat)} item(s) move to the new name.
+                  </Caption1>
+                )}
+              </div>
+              {renameCat && (() => {
+                const prof = detectCategoryProfile(renameCat.name, renameCat.profile);
+                const pConf = CATEGORY_PROFILES[prof] || CATEGORY_PROFILES.standard;
+                return (
+                  <CategoryUnitsVariantsPicker
+                    selectedUnits={editUnits}
+                    onChangeUnits={setEditUnits}
+                    selectedSizes={editSizes}
+                    onChangeSizes={setEditSizes}
+                    profileSuggestedUnits={pConf.suggestedUnits || []}
+                    profileSuggestedSizes={pConf.suggestedSizes || []}
+                  />
+                );
+              })()}
             </DialogContent>
             <DialogActions>
               <Button appearance="secondary" onClick={() => setRenameCat(null)}>
                 Cancel
               </Button>
               <Button appearance="primary" onClick={confirmRename} disabled={isBusy || !renameValue.trim()}>
-                Rename
+                Save Changes
               </Button>
             </DialogActions>
           </DialogBody>

@@ -41,8 +41,8 @@ import { printGrn } from '@/lib/grnPrint';
 
 const useStyles = makeStyles({
   dialogSurface: {
-    maxWidth: '1060px',
-    width: '95vw',
+    maxWidth: '1180px',
+    width: '96vw',
     maxHeight: '94vh',
     height: 'auto',
     display: 'flex',
@@ -1047,15 +1047,15 @@ export function PurchaseBillModal({ isOpen, onClose, onSuccess, initialVendorId 
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
                   <thead className={styles.tableHead}>
                     <tr>
-                      <th className={styles.th} style={{ textAlign: 'left', minWidth: '210px', paddingLeft: '10px' }}>Item Name</th>
-                      <th className={styles.th} style={{ textAlign: 'center', width: '65px' }}>Qty</th>
-                      <th className={styles.th} style={{ textAlign: 'center', width: '60px' }} title="Free units from the supplier (e.g. 10 + 1)">Bonus</th>
-                      <th className={styles.th} style={{ textAlign: 'right', width: '100px' }}>Purchase Cost</th>
-                      <th className={styles.th} style={{ textAlign: 'right', width: '100px' }}>Retail Price</th>
-                      <th className={styles.th} style={{ textAlign: 'center', width: '95px' }}>Batch No</th>
-                      <th className={styles.th} style={{ textAlign: 'center', width: '120px' }}>Expiry Date</th>
-                      <th className={styles.th} style={{ textAlign: 'right', width: '100px', paddingRight: '8px' }}>Total (PKR)</th>
-                      <th className={styles.th} style={{ textAlign: 'center', width: '68px' }}></th>
+                      <th className={styles.th} style={{ textAlign: 'left', minWidth: '200px', paddingLeft: '10px' }}>Item Name</th>
+                      <th className={styles.th} style={{ textAlign: 'center', width: '150px' }}>Qty / Unit</th>
+                      <th className={styles.th} style={{ textAlign: 'center', width: '58px' }} title="Free units from the supplier (e.g. 10 + 1)">Bonus</th>
+                      <th className={styles.th} style={{ textAlign: 'right', width: '95px' }}>Purchase Cost</th>
+                      <th className={styles.th} style={{ textAlign: 'right', width: '95px' }}>Retail Price</th>
+                      <th className={styles.th} style={{ textAlign: 'center', width: '88px' }}>Batch No</th>
+                      <th className={styles.th} style={{ textAlign: 'center', width: '126px' }}>Expiry Date</th>
+                      <th className={styles.th} style={{ textAlign: 'right', width: '95px', paddingRight: '8px' }}>Total (PKR)</th>
+                      <th className={styles.th} style={{ textAlign: 'center', width: '44px' }}></th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1116,35 +1116,48 @@ export function PurchaseBillModal({ isOpen, onClose, onSuccess, initialVendorId 
                           )}
                         </td>
 
-                        {/* Qty */}
+                        {/* Qty & Unit */}
                         <td style={{ padding: '8px 6px', verticalAlign: 'top' }}>
-                          <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={line.quantity}
-                            onChange={(e) => updateLine(idx, { quantity: Number(e.target.value) })}
-                            className={styles.tableInput}
-                            style={{ textAlign: 'center' }}
-                          />
                           {(() => {
                             const prod = line.productId ? products.find((x) => x.id === line.productId) : undefined;
                             const rate = Number(prod?.conversionRate || 0);
-                            if (!prod?.primaryUnit || rate <= 1 || line.variantLabel) return null;
-                            const base = prod.secondaryUnit || prod.unit || 'PCS';
+                            const hasDual = !!(prod?.primaryUnit && rate > 1 && !line.variantLabel);
+                            const base = prod?.secondaryUnit || prod?.unit || 'PCS';
                             return (
-                              <select
-                                aria-label="Quantity unit"
-                                value={line.unitMode || 'base'}
-                                onChange={(e) => updateLine(idx, { unitMode: e.target.value as 'base' | 'wholesale' })}
-                                className={styles.tableInput}
-                                style={{ marginTop: 4, fontSize: 11, padding: '2px 4px' }}
-                              >
-                                <option value="base">{base}</option>
-                                <option value="wholesale">
-                                  {prod.primaryUnit} (×{rate})
-                                </option>
-                              </select>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'nowrap' }}>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  value={line.quantity}
+                                  onChange={(e) => updateLine(idx, { quantity: Number(e.target.value) })}
+                                  className={styles.tableInput}
+                                  style={{
+                                    textAlign: 'center',
+                                    width: hasDual ? '54px' : '100%',
+                                    flexShrink: 0,
+                                  }}
+                                />
+                                {hasDual && prod && (
+                                  <select
+                                    aria-label="Quantity unit"
+                                    value={line.unitMode || 'base'}
+                                    onChange={(e) => updateLine(idx, { unitMode: e.target.value as 'base' | 'wholesale' })}
+                                    className={styles.tableInput}
+                                    style={{
+                                      flex: 1,
+                                      minWidth: '82px',
+                                      fontSize: '11.5px',
+                                      padding: '6px 4px',
+                                    }}
+                                  >
+                                    <option value="base">{base}</option>
+                                    <option value="wholesale">
+                                      {prod.primaryUnit} (×{rate})
+                                    </option>
+                                  </select>
+                                )}
+                              </div>
                             );
                           })()}
                         </td>

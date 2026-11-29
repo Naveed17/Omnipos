@@ -692,7 +692,7 @@ export function ProductDetailsView(): React.JSX.Element {
               label="Generic / Salt Name (Formula)"
               value={editGenericName}
               onChange={(e) => setEditGenericName(e.target.value)}
-              placeholder="e.g. Paracetamol, Ibuprofen, Amoxicillin"
+              placeholder="Enter generic or salt formula (optional)"
             />
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
               <CustomInput

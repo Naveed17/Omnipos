@@ -46,14 +46,16 @@ model Product {
 }
 
 model Category {
-  id        String   @id @default(cuid())
-  module    String   // "fastfood" | "minimart"
-  name         String
-  color        String?  // POS tile colour key ("" = automatic)
-  icon         String?  // POS tile icon key ("" = automatic)
-  profile      String?  // business profile (pharmacy, footwear…) that drives the item forms
-  displayOrder Int?     @default(0)
-  createdAt    DateTime @default(now())
+  id             String   @id @default(cuid())
+  module         String   // "fastfood" | "minimart"
+  name           String
+  color          String?  // POS tile colour key ("" = automatic)
+  icon           String?  // POS tile icon key ("" = automatic)
+  profile        String?  // business profile (pharmacy, footwear…) that drives the item forms
+  suggestedUnits String?  // JSON array of allowed units for this category
+  suggestedSizes String?  // JSON array of allowed variants/sizes for this category
+  displayOrder   Int?     @default(0)
+  createdAt      DateTime @default(now())
 }
 
 model Order {

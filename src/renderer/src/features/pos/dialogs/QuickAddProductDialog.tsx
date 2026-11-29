@@ -910,7 +910,7 @@ export function QuickAddProductDialog({ pos }: { pos: PosCounterState }) {
                 <div style={{ position: 'relative' }}>
                   <ProductAutocomplete
                     id="quick-add-product-name"
-                    placeholder={isPharmacy ? 'e.g. Panadol 500mg, Disprin, Augmentin 625mg' : 'e.g. Pepsi 1.5L, Lays Masala, Rice Super'}
+                    placeholder="Enter product name..."
                     value={name}
                     products={products}
                     inputRef={nameInputRef}
@@ -982,7 +982,7 @@ export function QuickAddProductDialog({ pos }: { pos: PosCounterState }) {
                   </div>
                   <input
                     type="text"
-                    placeholder="e.g. Paracetamol, Amoxicillin, Omeprazole"
+                    placeholder="Enter generic or salt formula (optional)"
                     value={genericName}
                     onChange={(e) => setGenericName(e.target.value)}
                     style={inputStyle}

@@ -318,8 +318,8 @@ export async function initializeDatabase(database: PrismaClient = getPrisma()): 
     /* Ignore if column already exists */
   }
 
-  // POS tile board: category colour, icon and order
-  for (const col of [`"color" TEXT`, `"icon" TEXT`, `"displayOrder" INTEGER DEFAULT 0`]) {
+  // POS tile board: category colour, icon, order, and per-category units/variants
+  for (const col of [`"color" TEXT`, `"icon" TEXT`, `"displayOrder" INTEGER DEFAULT 0`, `"suggestedUnits" TEXT`, `"suggestedSizes" TEXT`]) {
     try {
       await database.$executeRawUnsafe(`ALTER TABLE "Category" ADD COLUMN ${col}`);
     } catch {
