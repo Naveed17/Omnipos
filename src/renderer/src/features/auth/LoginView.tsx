@@ -7,7 +7,6 @@ import {
   Input,
   MessageBar,
   MessageBarBody,
-  Tooltip,
 } from '@fluentui/react-components';
 import { Person20Regular, Eye20Regular, EyeOff20Regular } from '@fluentui/react-icons';
 import { useAuth } from './AuthContext';
@@ -237,6 +236,32 @@ const useStyles = makeStyles({
     flexDirection: 'column',
     gap: '16px',
   },
+  passwordToggle: {
+    width: '32px',
+    height: '32px',
+    marginRight: '-6px',
+    padding: 0,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+    cursor: 'pointer',
+    border: 'none',
+    borderRadius: tokens.borderRadiusMedium,
+    backgroundColor: 'transparent',
+    color: tokens.colorNeutralForeground3,
+    ':hover': {
+      backgroundColor: tokens.colorSubtleBackgroundHover,
+      color: tokens.colorNeutralForeground2,
+    },
+    ':active': {
+      backgroundColor: tokens.colorSubtleBackgroundPressed,
+    },
+    ':focus-visible': {
+      outline: `2px solid ${tokens.colorStrokeFocus2}`,
+      outlineOffset: '-2px',
+    },
+  },
   actions: {
     display: 'flex',
     flexDirection: 'column',
@@ -400,13 +425,6 @@ export function LoginView(): React.JSX.Element {
     }
   };
 
-  const fillAdminCredentials = () => {
-    setUsername('admin');
-    setPassword('admin123');
-    setErrorMsg('');
-    setInvalidField(null);
-  };
-
   const fieldError = (field: Exclude<InvalidField, null>) =>
     invalidField === field ? errorMsg : undefined;
   // Credential errors (not tied to one field) are shown in a message bar above the form.
@@ -511,16 +529,17 @@ export function LoginView(): React.JSX.Element {
                   placeholder="Enter your password"
                   autoComplete="current-password"
                   contentAfter={
-                    <Tooltip content={showPassword ? 'Hide password' : 'Show password'} relationship="label">
-                      <Button
-                        type="button"
-                        appearance="transparent"
-                        size="small"
-                        aria-pressed={showPassword}
-                        icon={showPassword ? <EyeOff20Regular /> : <Eye20Regular />}
-                        onClick={() => setShowPassword((v) => !v)}
-                      />
-                    </Tooltip>
+                    <button
+                      type="button"
+                      className={styles.passwordToggle}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      aria-pressed={showPassword}
+                      // Keep focus (and the caret) in the password box while toggling.
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setShowPassword((v) => !v)}
+                    >
+                      {showPassword ? <EyeOff20Regular /> : <Eye20Regular />}
+                    </button>
                   }
                 />
               </Field>
@@ -528,9 +547,6 @@ export function LoginView(): React.JSX.Element {
               <div className={styles.actions}>
                 <Button type="submit" appearance="primary" size="large">
                   Sign in
-                </Button>
-                <Button type="button" appearance="secondary" size="large" onClick={fillAdminCredentials}>
-                  Quick admin
                 </Button>
               </div>
             </form>
