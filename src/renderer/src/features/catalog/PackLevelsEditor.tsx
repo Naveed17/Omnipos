@@ -4,6 +4,7 @@ import { Add20Regular, Delete20Regular } from '@fluentui/react-icons';
 import { CustomInput } from '@/components/ui';
 import type { Product } from '@shared/types';
 import { getPackLevels, parsePackUnits, type PackUnit } from '@shared/packUnits';
+import { getPackExamples, packCountPlaceholder, packLevelPlaceholder, type PackExamples } from './packExamples';
 
 /**
  * One row of the product form's pack-level editor: "1 <unit> = <contains> <next smaller unit>".
@@ -46,7 +47,7 @@ export function validatePackRows(rows: PackRow[], baseUnit: string): string | nu
   let smaller = baseUnit || 'base unit';
   for (const r of rows) {
     const unit = r.unit.trim().toUpperCase();
-    if (!unit) return 'Give every pack level a unit name (e.g. STRIP, BOX, CARTON).';
+    if (!unit) return 'Give every pack level a unit name (e.g. PACK, BOX, CARTON).';
     if (seen.has(unit)) return `"${unit}" is used twice in the pack levels. Each unit needs its own name.`;
     if (!(Number(r.contains) > 1)) return `Enter how many ${smaller} are in one ${unit} (more than 1).`;
     if (r.price !== undefined && !(Number(r.price) >= 0)) return `The price of one ${unit} cannot be negative.`;
@@ -101,10 +102,12 @@ interface Props {
   baseUnit: string;
   /** Base (retail) unit price, used to show the default price of each level */
   basePrice?: number;
+  /** Example unit names / counts for the store's business type (generic when omitted) */
+  examples?: PackExamples;
 }
 
-/** Pack levels above the base unit, e.g. 1 STRIP = 10 TABLET, 1 BOX = 10 STRIP, 1 CARTON = 10 BOX. */
-export function PackLevelsEditor({ rows, onChange, baseUnit, basePrice }: Props) {
+/** Pack levels above the base unit, e.g. 1 BOX = 10 PCS, 1 CARTON = 20 BOX. */
+export function PackLevelsEditor({ rows, onChange, baseUnit, basePrice, examples = getPackExamples() }: Props) {
   const styles = useStyles();
   const base = (baseUnit || 'PCS').toUpperCase();
   const qty = rowBaseQuantities(rows);
@@ -112,7 +115,7 @@ export function PackLevelsEditor({ rows, onChange, baseUnit, basePrice }: Props)
   const update = (id: string, patch: Partial<PackRow>) =>
     onChange(rows.map((r) => (r.id === id ? { ...r, ...patch } : r)));
 
-  // Removing a middle level keeps the larger levels the same size (1 Carton stays 1000 Tablets)
+  // Removing a middle level keeps the larger levels the same size (1 Carton keeps the same number of base units)
   const remove = (index: number) => {
     const next = rows.filter((_, i) => i !== index);
     const above = rows[index + 1];
@@ -138,7 +141,7 @@ export function PackLevelsEditor({ rows, onChange, baseUnit, basePrice }: Props)
                 <span className={styles.word}>1</span>
                 <CustomInput
                   aria-label={`Pack level ${i + 1} unit`}
-                  placeholder={i === 0 ? 'e.g. STRIP' : i === 1 ? 'e.g. BOX' : 'e.g. CARTON'}
+                  placeholder={packLevelPlaceholder(examples, i)}
                   value={r.unit}
                   onChange={(e) => update(r.id, { unit: e.target.value.toUpperCase() })}
                 />
@@ -147,7 +150,7 @@ export function PackLevelsEditor({ rows, onChange, baseUnit, basePrice }: Props)
                   aria-label={`${smaller} in one ${r.unit || 'pack'}`}
                   type="number"
                   min={1}
-                  placeholder="e.g. 10"
+                  placeholder={packCountPlaceholder(examples, i)}
                   value={r.contains !== undefined ? String(r.contains) : ''}
                   onChange={(e) => update(r.id, { contains: e.target.value === '' ? undefined : Number(e.target.value) })}
                 />
