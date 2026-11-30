@@ -28,6 +28,7 @@ import {
 } from '@fluentui/react-components';
 import { useAppToast, useConfirmDialog } from '../../context/AppNotificationContext';
 import { useUpdate } from '../../context/UpdateContext';
+import { RELEASES_URL } from '@shared/releaseRepo';
 import {
   BuildingShop24Regular,
   Print24Regular,
@@ -2128,7 +2129,7 @@ export function AdminSettingsView(): React.JSX.Element {
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                 <a
-                  href="https://github.com/aasim06/Omnipos/releases"
+                  href={RELEASES_URL}
                   target="_blank"
                   rel="noreferrer"
                   style={{
@@ -2268,7 +2269,7 @@ export function AdminSettingsView(): React.JSX.Element {
             <div className={styles.helpTipBanner}>
               <Info16Regular className={styles.blueInfoIcon} />
               <Caption1 className={styles.helpTipText}>
-                <strong>Publishing New Releases:</strong> When publishing an update, run <code>npm run build:win</code> or create a Release on <code>https://github.com/aasim06/Omnipos/releases</code> attaching the generated <code>Omnipos Setup.exe</code> and <code>latest.yml</code>.
+                <strong>Publishing New Releases:</strong> Bump <code>version</code> in <code>package.json</code>, commit, then push a matching tag (e.g. <code>git tag v1.0.21</code> + <code>git push origin v1.0.21</code>). GitHub Actions builds and publishes <code>Omnipos-Setup.exe</code>, its blockmap and <code>latest.yml</code> to <code>{RELEASES_URL}</code>.
               </Caption1>
             </div>
           </div>
