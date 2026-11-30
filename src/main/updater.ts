@@ -1,6 +1,7 @@
 import electronUpdater from 'electron-updater';
 import { ipcMain, BrowserWindow, app } from 'electron';
 import { is } from '@electron-toolkit/utils';
+import { RELEASE_OWNER, RELEASE_REPO, LATEST_RELEASE_API } from '@shared/releaseRepo';
 
 const autoUpdater = electronUpdater.autoUpdater || (electronUpdater as any).default?.autoUpdater;
 
@@ -31,8 +32,8 @@ export function initAutoUpdater(): void {
   const githubToken = process.env.GH_TOKEN;
   autoUpdater.setFeedURL({
     provider: 'github',
-    owner: 'aasim06',
-    repo: 'Omnipos',
+    owner: RELEASE_OWNER,
+    repo: RELEASE_REPO,
     ...(githubToken && { token: githubToken }),
   });
 
@@ -51,7 +52,7 @@ export function initAutoUpdater(): void {
     if (is.dev) {
       console.log('[AutoUpdater] Dev mode check requested. Current Version:', app.getVersion());
       try {
-        const res = await fetch('https://api.github.com/repos/aasim06/Omnipos/releases/latest', {
+        const res = await fetch(LATEST_RELEASE_API, {
           headers: { 'User-Agent': 'Omnipos-App' },
         });
         if (res.ok) {
