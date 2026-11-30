@@ -211,6 +211,8 @@ interface PurchaseBillModalProps {
   onClose: () => void;
   onSuccess?: () => void;
   initialVendorId?: string;
+  /** Stock PIN lock came back while the bill is open: hide it (state kept) under the PIN dialog. */
+  obscured?: boolean;
 }
 
 export const GRN_DRAFT_KEY = 'omnipos_grn_held_bill';
@@ -235,7 +237,7 @@ interface GrnHeldDraft {
   savedAt: string;
 }
 
-export function PurchaseBillModal({ isOpen, onClose, onSuccess, initialVendorId }: PurchaseBillModalProps): React.JSX.Element | null {
+export function PurchaseBillModal({ isOpen, onClose, onSuccess, initialVendorId, obscured }: PurchaseBillModalProps): React.JSX.Element | null {
   const styles = useStyles();
   const queryClient = useQueryClient();
   const { notifySuccess, notifyError, notifyWarning } = useAppToast();
@@ -917,7 +919,7 @@ export function PurchaseBillModal({ isOpen, onClose, onSuccess, initialVendorId 
 
   return (
     <Dialog open={isOpen} onOpenChange={(_, data) => !data.open && handleCloseWithAutoHold()}>
-      <DialogSurface className={styles.dialogSurface} style={{ overflowY: 'hidden', overflowX: 'hidden' }}>
+      <DialogSurface className={styles.dialogSurface} style={{ overflowY: 'hidden', overflowX: 'hidden', visibility: obscured ? 'hidden' : undefined }}>
         <DialogTitle
           className={styles.dialogTitle}
           action={

@@ -18,6 +18,7 @@ import {
   AlertUrgent20Regular,
   Cart20Regular,
   BoxMultipleArrowRight20Regular,
+  LockClosed20Regular,
 } from '@fluentui/react-icons';
 import { openGrnModal } from './PurchaseBillModal';
 import { StockCountDialog } from './StockCountDialog';
@@ -29,6 +30,7 @@ import { loadLowStockDefault } from '@/lib/stockStatus';
 import { useLicense } from '@/features/auth/LicenseModulesContext';
 import { useAuth } from '@/features/auth/AuthContext';
 import { PageHeader } from '@/components/win11';
+import { useStockLock } from './StockLockContext';
 
 const useStyles = makeStyles({
   layoutContainer: {
@@ -177,6 +179,8 @@ export function InventoryLayout(): React.JSX.Element {
   // Stock counts and recipes change stock levels directly: "Stock Corrections" permission only
   const { hasPermission } = useAuth();
   const canAdjust = hasPermission('stock_adjust');
+  // Stock In / Stock Out PIN lock: stock-out dialogs wait for the PIN like the screen does
+  const { locked: stockLocked, config: stockLock, lockNow } = useStockLock();
   const queryClient = useQueryClient();
   // Bumped after vendors / ledger / bills are refreshed from the database so the
   // current screen re-reads the synchronous vendor cache.
@@ -207,15 +211,20 @@ export function InventoryLayout(): React.JSX.Element {
           subtitle={meta.subtitle}
           actions={
             <>
+              {stockLock.enabled && !stockLocked && (
+                <Button appearance="subtle" icon={<LockClosed20Regular />} onClick={lockNow} title="Lock Stock In and Stock Out now">
+                  Lock now
+                </Button>
+              )}
               <Button appearance="secondary" icon={<Receipt20Regular />} onClick={() => openGrnModal()} title="Receive delivery (GRN) (F8)">
                 Receive delivery (GRN) (F8)
               </Button>
               {isStockOutPage && (
                 <>
-                  <Button appearance="secondary" icon={<Cart20Regular />} onClick={() => setIsSaleEntryOpen(true)}>
+                  <Button appearance="secondary" icon={<Cart20Regular />} onClick={() => setIsSaleEntryOpen(true)} disabled={stockLocked}>
                     Sale entry
                   </Button>
-                  <Button appearance="secondary" icon={<BoxMultipleArrowRight20Regular />} onClick={() => setIsBulkOutOpen(true)}>
+                  <Button appearance="secondary" icon={<BoxMultipleArrowRight20Regular />} onClick={() => setIsBulkOutOpen(true)} disabled={stockLocked}>
                     Bulk stock out
                   </Button>
                 </>
@@ -254,9 +263,9 @@ export function InventoryLayout(): React.JSX.Element {
       </div>
 
       {/* ── Sale entry (no POS terminal) & bulk stock out ── */}
-      <SaleEntryDialog isOpen={isSaleEntryOpen} onClose={() => setIsSaleEntryOpen(false)} />
+      <SaleEntryDialog isOpen={isSaleEntryOpen && !stockLocked} onClose={() => setIsSaleEntryOpen(false)} />
       <BulkStockOutDialog
-        isOpen={isBulkOutOpen}
+        isOpen={isBulkOutOpen && !stockLocked}
         preset={bulkPreset}
         onClose={() => {
           setIsBulkOutOpen(false);

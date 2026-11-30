@@ -1,4 +1,4 @@
-import { app, BrowserWindow, shell, ipcMain, nativeTheme } from 'electron';
+import { app, BrowserWindow, shell, ipcMain, nativeTheme, powerMonitor } from 'electron';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { release } from 'node:os';
@@ -170,6 +170,13 @@ app.whenReady().then(async () => {
 
     // 4. Create Main Desktop Window
     createWindow();
+
+    // 5. Tell the app when the computer sleeps or is locked, so Stock In / Stock Out lock again
+    const sendSystemLock = (reason: 'suspend' | 'lock-screen') => {
+      for (const win of BrowserWindow.getAllWindows()) win.webContents.send('app:system-lock', reason);
+    };
+    powerMonitor.on('suspend', () => sendSystemLock('suspend'));
+    powerMonitor.on('lock-screen', () => sendSystemLock('lock-screen'));
   } catch (err) {
     console.error('[Omnipos] Failed to initialize application:', err);
   }

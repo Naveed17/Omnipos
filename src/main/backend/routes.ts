@@ -17,6 +17,7 @@ import { computeKhataAging } from '@shared/khataAging';
 import { computeProfitReport } from '@shared/salesReport';
 import { parsePackUnits, legacyConversionOf, unitFactorFor } from '@shared/packUnits';
 import { evaluateStockAlerts, readLowStockDefault, alertLimitFor, LOW_STOCK_DEFAULT_SETTING } from './stockAlerts';
+import { isPrivateSettingKey, registerStockLockRoutes } from './stockLock';
 
 export function saveBase64Image(dataUrlOrBase64: string, prefix: string): string | null {
   if (!dataUrlOrBase64 || typeof dataUrlOrBase64 !== 'string') return null;
@@ -2768,10 +2769,17 @@ export function registerRoutes(app: Express): void {
     }
   });
 
+  // ── Stock In / Stock Out PIN lock (its own routes; the PIN hash never leaves the backend) ──
+  registerStockLockRoutes(app, db);
+
   // ── Settings ──
   app.get('/api/settings/:key', async (req: Request, res: Response) => {
     try {
       const key = String(req.params.key);
+      if (isPrivateSettingKey(key)) {
+        res.status(403).json({ error: 'This setting is not readable here.', code: 'FORBIDDEN' });
+        return;
+      }
       const setting = await db.appSetting.findUnique({ where: { key } });
       res.json(setting ? JSON.parse(setting.value) : null);
     } catch (err: any) {
@@ -2782,6 +2790,10 @@ export function registerRoutes(app: Express): void {
   app.post('/api/settings/:key', async (req: Request, res: Response) => {
     try {
       const key = String(req.params.key);
+      if (isPrivateSettingKey(key)) {
+        res.status(403).json({ error: 'This setting can only be changed from Admin Settings.', code: 'FORBIDDEN' });
+        return;
+      }
       const setting = await db.appSetting.upsert({
         where: { key },
         create: { key, value: JSON.stringify(req.body) },

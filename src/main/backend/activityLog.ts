@@ -433,6 +433,19 @@ const RULES: RouteRule[] = [
   rule('DELETE', '/api/kitchen/tickets/:id', ({ params }) => ({ action: 'kitchen.delete', entity: 'Kitchen', entityId: params.id, summary: 'Kitchen ticket removed' })),
 
   // ── System ──
+  // Stock lock: never copy the request body (it holds the PIN)
+  rule('POST', '/api/stock-lock', ({ body }) => ({
+    action: 'security.stockLock',
+    entity: 'Settings',
+    entityId: 'security.stockLock',
+    summary: `Stock In / Stock Out lock ${body?.enabled ? 'turned on' : 'turned off'} (relock after ${Number(body?.timeoutMinutes) || 15} min)${body?.pin ? ' · PIN changed' : ''}`,
+  })),
+  rule('POST', '/api/stock-lock/verify', ({ result }) => ({
+    action: 'security.stockUnlock',
+    entity: 'Settings',
+    entityId: 'security.stockLock',
+    summary: result?.ok ? 'Stock In / Stock Out unlocked with PIN' : 'Stock In / Stock Out unlock attempt',
+  })),
   rule('POST', '/api/settings/:key', ({ params }) => ({ action: 'settings.change', entity: 'Settings', entityId: params.key, summary: `Setting changed: ${params.key}` })),
   rule('POST', '/api/database/wipe', () => ({ action: 'system.wipe', entity: 'System', summary: 'ALL business data wiped (products, sales, stock, khata, suppliers, expenses)' })),
 ];
