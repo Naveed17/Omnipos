@@ -408,6 +408,8 @@ export function PurchaseBillModal({ isOpen, onClose, onSuccess, initialVendorId,
 
   const [shouldFocusLastLine, setShouldFocusLastLine] = useState(false);
   const lastLineInputRef = useRef<HTMLInputElement>(null);
+  // Unrounded cost per stock unit from the last unit switch, per line id (so 1000 → 3.33 → 1000, not 999)
+  const lineBaseCostRef = useRef(new Map<string, { shown: number; base: number }>());
 
   const buildCurrentDraft = (): GrnHeldDraft => ({
     selectedVendorId,
@@ -597,7 +599,11 @@ export function PurchaseBillModal({ isOpen, onClose, onSuccess, initialVendorId,
       retailPrice: vPrice,
       batchNumber: prod.batchNumber || '',
       expiryDate: prod.expiryDate || '',
+      // The stored cost is per stock unit, so the line starts in the stock unit
+      unitMode: 'base',
+      unitName: undefined,
     });
+    if (lines[idx]) lineBaseCostRef.current.delete(lines[idx].id);
   };
 
   // Switch variant for an existing line
@@ -647,6 +653,27 @@ export function PurchaseBillModal({ isOpen, onClose, onSuccess, initialVendorId,
   };
   const lineConversionRate = (line: PurchaseBillLine, prod?: Product): number => {
     return linePackLevel(line, prod)?.factor ?? 1;
+  };
+
+  /**
+   * Change the unit a line is received in. The cost per stock unit stays the same, so the
+   * cost field is converted (Rs 8 / TABLET → Rs 2400 / CARTON of 300) and the margin does not jump.
+   * The user can still overwrite it with the supplier's pack price.
+   */
+  const changeLineUnit = (idx: number, line: PurchaseBillLine, prod: Product, next: PackLevel | null) => {
+    const prevFactor = lineConversionRate(line, prod);
+    const nextFactor = next ? next.factor : 1;
+    const patch: Partial<PurchaseBillLine> = { unitMode: next ? next.key : 'base', unitName: next ? next.unit : undefined };
+    const shown = Number(line.unitCost) || 0;
+    if (shown > 0 && prevFactor !== nextFactor) {
+      // Reuse the unrounded cost per stock unit while the field still shows our converted value
+      const last = lineBaseCostRef.current.get(line.id);
+      const base = last && last.shown === shown ? last.base : shown / prevFactor;
+      const converted = Math.round(base * nextFactor * 100) / 100;
+      lineBaseCostRef.current.set(line.id, { shown: converted, base });
+      patch.unitCost = converted;
+    }
+    updateLine(idx, patch);
   };
 
   // Save Purchase Bill Handler
@@ -1148,7 +1175,7 @@ export function PurchaseBillModal({ isOpen, onClose, onSuccess, initialVendorId,
                                     value={current ? current.key : 'base'}
                                     onChange={(e) => {
                                       const lvl = levels.find((l) => l.key === e.target.value);
-                                      updateLine(idx, { unitMode: lvl ? lvl.key : 'base', unitName: lvl ? lvl.unit : undefined });
+                                      changeLineUnit(idx, line, prod, lvl || null);
                                     }}
                                     className={styles.tableInput}
                                     style={{
