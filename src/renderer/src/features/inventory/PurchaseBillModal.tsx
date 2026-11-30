@@ -891,13 +891,7 @@ export function PurchaseBillModal({ isOpen, onClose, onSuccess, initialVendorId 
       ]);
 
       if (paymentMode === 'cash' && finalPaid > 0) {
-        try {
-          const drawer = posApi.fetchCashDrawer();
-          if (drawer?.status !== 'closed') {
-            drawer.cashOut = Number(drawer.cashOut || 0) + Math.min(finalPaid, grandTotal || finalPaid);
-            localStorage.setItem('omnipos_cash_drawer', JSON.stringify(drawer));
-          }
-        } catch {}
+        posApi.adjustLocalDrawer('cashOut', Math.min(finalPaid, grandTotal || finalPaid));
       }
       notifySuccess(`Delivery #${billNumber} received. Stock and supplier balance updated.`);
       localStorage.removeItem(GRN_DRAFT_KEY);

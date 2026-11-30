@@ -14,6 +14,7 @@ import { ExpensesView } from '@/features/expenses/ExpensesView';
 import { ReportsAnalyticsView } from '@/features/reports/ReportsAnalyticsView';
 import { WebStoreView } from '@/features/web-store/WebStoreView';
 import { AdminSettingsView } from '@/features/admin/AdminSettingsView';
+import { ActivityLogView } from '@/features/activity/ActivityLogView';
 import { ProductsCatalogView } from '@/features/catalog/ProductsCatalogView';
 import { CatalogDashboardView } from '@/features/catalog/CatalogDashboardView';
 import { CategoriesView } from '@/features/catalog/CategoriesView';
@@ -579,6 +580,16 @@ export default function App(): React.JSX.Element {
               element={
                 <RouteAccessGate moduleKey="webStore">
                   <WebStoreView />
+                </RouteAccessGate>
+              }
+            />
+
+            {/* Activity log: who did what (admins) */}
+            <Route
+              path="/activity-log"
+              element={
+                <RouteAccessGate moduleKey="admin">
+                  <ActivityLogView />
                 </RouteAccessGate>
               }
             />

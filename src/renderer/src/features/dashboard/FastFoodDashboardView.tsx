@@ -226,7 +226,8 @@ export function FastFoodDashboardView(): React.JSX.Element {
       const discountAmt = Math.max(0, orderSubtotal - orderTotal);
       totalGrossSales += orderSubtotal;
       totalDiscounts += discountAmt;
-      totalRevenue += orderTotal;
+      // Revenue is what was kept: returns on this bill come off it
+      totalRevenue += orderTotal - Number(o.refundedAmount || 0);
 
       if (o.stage === 'paid') completedCount++;
       else if (o.stage === 'kot') inKitchenCount++;
@@ -304,7 +305,7 @@ export function FastFoodDashboardView(): React.JSX.Element {
           const ordTot = typeof o.totalAmount === 'number' && o.totalAmount >= 0
             ? o.totalAmount
             : Math.max(0, ordSub - (ordSub * (o.discountPercent || 0)) / 100);
-          revenueInHour += ordTot;
+          revenueInHour += ordTot - Number(o.refundedAmount || 0);
           hourOrders.push(o);
         }
       });
@@ -414,7 +415,7 @@ export function FastFoodDashboardView(): React.JSX.Element {
         return 'other';
       };
       for (const o of filteredOrders) {
-        if (o.stage && o.stage !== 'paid') continue; // only settled bills have a payment method
+        if (o.stage && o.stage !== 'paid' && o.stage !== 'refunded') continue; // only settled bills have a payment method
         const subtotal = o.lines.reduce((sum, l) => sum + (l.unitPrice || 0) * (l.quantity || 1), 0);
         const total =
           typeof o.totalAmount === 'number' && o.totalAmount >= 0

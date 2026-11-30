@@ -1,4 +1,5 @@
 import { uid } from '@/lib/utils';
+import { posApi } from '@/lib/api';
 
 export type UserPermissionKey =
   | 'pos_fastfood'
@@ -276,6 +277,13 @@ class UserStorage {
 
     users.push(newUser);
     this.save(users);
+    void posApi.logActivity({
+      action: 'user.create',
+      entity: 'Staff',
+      entityId: newUser.id,
+      summary: `Staff account created: ${newUser.name} (${newUser.username}, ${newUser.role})`,
+      details: { permissions: newUser.permissions, active: newUser.isActive },
+    });
     return newUser;
   }
 
@@ -320,6 +328,18 @@ class UserStorage {
 
     users[index] = updatedUser;
     this.save(users);
+    const changed = (['name', 'username', 'role', 'isActive', 'phone'] as const)
+      .filter((k) => updates[k] !== undefined && String(updates[k]) !== String(existing[k]))
+      .map((k) => `${k}: ${String(existing[k] ?? '—')} → ${String(updatedUser[k] ?? '—')}`);
+    const permsChanged = JSON.stringify([...(existing.permissions || [])].sort()) !== JSON.stringify([...(updatedUser.permissions || [])].sort());
+    if (permsChanged) changed.push(`permissions: ${(existing.permissions || []).join(', ') || '—'} → ${(updatedUser.permissions || []).join(', ') || '—'}`);
+    if (updates.password !== undefined && updates.password !== existing.password) changed.push('password changed');
+    void posApi.logActivity({
+      action: 'user.update',
+      entity: 'Staff',
+      entityId: id,
+      summary: `Staff account edited: ${updatedUser.name}${changed.length ? ` — ${changed.join('; ')}` : ''}`,
+    });
     return updatedUser;
   }
 
@@ -331,6 +351,7 @@ class UserStorage {
     user.password = newPass.trim();
     user.updatedAt = new Date().toISOString();
     this.save(users);
+    void posApi.logActivity({ action: 'user.password', entity: 'Staff', entityId: userId, summary: `Password changed for ${user.name} (${user.username})` });
     return true;
   }
 
@@ -349,6 +370,7 @@ class UserStorage {
 
     const filtered = users.filter((u) => u.id !== id);
     this.save(filtered);
+    void posApi.logActivity({ action: 'user.delete', entity: 'Staff', entityId: id, summary: `Staff account deleted: ${target.name} (${target.username})` });
     return true;
   }
 

@@ -263,6 +263,47 @@ function baseQuantity(line: { quantity?: number; selectedUnit?: string }, produc
   return round3(line.selectedUnit === 'primary' && rate > 1 ? qty * rate : qty);
 }
 
+/** One row of the activity log (who did what). */
+export interface ActivityLogRow {
+  id: string;
+  at: string;
+  userName: string | null;
+  userRole: string | null;
+  action: string;
+  entity: string;
+  entityId: string | null;
+  summary: string;
+  details: unknown;
+  amount: number | null;
+  status: 'ok' | 'refused' | 'failed' | string;
+  source: 'api' | 'app' | string;
+  method: string | null;
+  path: string | null;
+}
+
+const LOCAL_DRAWER_KEY = 'omnipos_cash_drawer';
+const todayKey = () => new Date().toDateString();
+
+/** Local fallback copy of today's drawer (used only while the backend cannot be reached). */
+function readLocalDrawer(): any {
+  try {
+    const raw = localStorage.getItem(LOCAL_DRAWER_KEY);
+    const saved = raw ? JSON.parse(raw) : null;
+    if (saved && saved.day === todayKey()) return saved;
+    const carried = saved && saved.status === 'closed' && Number(saved.closingCash) >= 0 ? Number(saved.closingCash) : 5000;
+    const fresh = { id: 'drawer_local', day: todayKey(), openingFloat: carried, cashSales: 0, cashIn: 0, cashOut: 0, status: 'open' };
+    localStorage.setItem(LOCAL_DRAWER_KEY, JSON.stringify(fresh));
+    return fresh;
+  } catch {
+    return { id: 'drawer_local', day: todayKey(), openingFloat: 5000, cashSales: 0, cashIn: 0, cashOut: 0, status: 'open' };
+  }
+}
+
+/** Stock entry written by a sale / sales return: changed only through the bill (Sales Return). */
+export function isSaleLinkedMovement(m: Pick<StockMovement, 'id'> & Partial<Pick<StockMovement, 'reason'>>): boolean {
+  return String(m.id || '').startsWith('sale_') || ['POS Sale', 'Recipe Usage', 'Sales Return / Customer Refund'].includes(String(m.reason || ''));
+}
+
 /** Signed effect of a movement on product stock (+ for 'in', − for 'out'). */
 function movementDelta(m: Pick<StockMovement, 'type' | 'quantity'>): number {
   const qty = Number(m.quantity || 0);
@@ -1302,13 +1343,7 @@ export const posApi = {
 
     // Cash received against udhaar is cash in the drawer (the backend does the same)
     if (params.type === 'CREDIT' && (params.paymentMethod || 'cash').toLowerCase() === 'cash') {
-      try {
-        const drawer = this.fetchCashDrawer();
-        if (drawer?.status !== 'closed') {
-          drawer.cashIn = Number(drawer.cashIn || 0) + amt;
-          localStorage.setItem('omnipos_cash_drawer', JSON.stringify(drawer));
-        }
-      } catch {}
+      this.adjustLocalDrawer('cashIn', amt);
     }
 
     // 3. Queue into syncEngine
@@ -1387,11 +1422,7 @@ export const posApi = {
       (entry.paymentMethod || '').toLowerCase() === 'cash' &&
       new Date(entry.createdAt).toDateString() === new Date().toDateString()
     ) {
-      try {
-        const drawer = this.fetchCashDrawer();
-        drawer.cashIn = Math.max(0, Number(drawer.cashIn || 0) - Number(entry.amount));
-        localStorage.setItem('omnipos_cash_drawer', JSON.stringify(drawer));
-      } catch {}
+      this.adjustLocalDrawer('cashIn', -Number(entry.amount));
     }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('pos_khata_updated', { detail: { khataId } }));
@@ -1748,7 +1779,7 @@ export const posApi = {
         clearTimeout(timeoutId);
         if (res.ok) {
           const remote = await res.json();
-          if (Array.isArray(remote) && remote.length > 0) {
+          if (Array.isArray(remote)) {
             const current = await offlineDb.expenses.toArray();
             const pendingMap = new Map(current.filter((e) => e.synced === 0).map((e) => [e.id, e]));
             const merged: LocalExpense[] = remote.map((e: any) => {
@@ -1757,6 +1788,11 @@ export const posApi = {
               return { ...e, synced: 1 as const };
             });
             await offlineDb.expenses.bulkPut(merged);
+            // The backend is the record of synced expenses: a synced local copy it does not have
+            // (the backend used to store each expense under a new id) is a duplicate.
+            const remoteIds = new Set(remote.map((e: any) => e.id));
+            const stale = current.filter((e) => e.synced === 1 && !remoteIds.has(e.id)).map((e) => e.id);
+            if (stale.length > 0) await offlineDb.expenses.bulkDelete(stale);
           }
         }
       } catch {}
@@ -1784,20 +1820,19 @@ export const posApi = {
       vendorName: expense.vendorName || '',
       description: expense.description || '',
       date: expense.date || new Date().toISOString(),
+      createdBy: currentUserName(),
       synced: 0,
     };
 
     await offlineDb.expenses.put(record);
     await syncEngine.enqueue('expense', record.id, 'CREATE', record);
 
-    if (record.paymentMode === 'cash') {
+    // The backend takes a cash expense out of today's drawer; offline, the local copy does
+    if (record.paymentMode === 'cash' && typeof navigator !== 'undefined' && !navigator.onLine) {
       try {
-        const rawDrawer = localStorage.getItem('omnipos_cash_drawer');
-        const drawer = rawDrawer ? JSON.parse(rawDrawer) : null;
-        if (drawer) {
-          drawer.cashOut = Number(drawer.cashOut || 0) + record.amount;
-          localStorage.setItem('omnipos_cash_drawer', JSON.stringify(drawer));
-        }
+        const drawer = readLocalDrawer();
+        drawer.cashOut = Number(drawer.cashOut || 0) + record.amount;
+        localStorage.setItem(LOCAL_DRAWER_KEY, JSON.stringify(drawer));
       } catch {}
     }
 
@@ -1824,53 +1859,114 @@ export const posApi = {
     return record;
   },
 
-  fetchCashDrawer(): any {
+  /**
+   * Today's cash drawer. The backend is the record: it works out today's cash sales from the
+   * bills and holds every cash in / out (refunds, khata cash, supplier cash, expenses). The local
+   * copy is only a fallback while the backend cannot be reached, and starts fresh each day.
+   */
+  async fetchCashDrawer(): Promise<any> {
     try {
-      const raw = localStorage.getItem('omnipos_cash_drawer');
-      if (raw) return JSON.parse(raw);
+      const base = await resolveApiUrl();
+      const tenantHeaders = await getTenantHeaders();
+      const res = await fetch(`${base}/api/cash-drawer`, { headers: tenantHeaders });
+      if (res.ok) {
+        const drawer = await res.json();
+        try {
+          localStorage.setItem(LOCAL_DRAWER_KEY, JSON.stringify({ ...drawer, day: todayKey() }));
+        } catch {}
+        return drawer;
+      }
     } catch {}
-    const initial = {
-      id: 'drawer_local_1',
-      openingFloat: 5000,
-      cashSales: 0,
-      cashIn: 0,
-      cashOut: 0,
-      status: 'open' as const,
-    };
+    return readLocalDrawer();
+  },
+
+  /**
+   * Adjust this till's local copy of today's drawer. The backend drawer is the record and is
+   * updated by the backend itself; this copy only matters while the backend cannot be reached.
+   */
+  adjustLocalDrawer(field: 'cashIn' | 'cashOut', delta: number): void {
     try {
-      localStorage.setItem('omnipos_cash_drawer', JSON.stringify(initial));
+      const drawer = readLocalDrawer();
+      drawer[field] = Math.max(0, Math.round((Number(drawer[field] || 0) + delta) * 100) / 100);
+      localStorage.setItem(LOCAL_DRAWER_KEY, JSON.stringify(drawer));
     } catch {}
-    return initial;
   },
 
   async saveCashDrawerAction(action: { type: 'CASH_IN' | 'CASH_OUT' | 'CLOSE'; amount?: number; notes?: string }): Promise<any> {
-    const drawer = this.fetchCashDrawer();
+    try {
+      const base = await resolveApiUrl();
+      const tenantHeaders = await getTenantHeaders();
+      const res = await fetch(`${base}/api/cash-drawer/action`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...tenantHeaders },
+        body: JSON.stringify(action),
+      });
+      if (res.ok) {
+        const drawer = await res.json();
+        try {
+          localStorage.setItem(LOCAL_DRAWER_KEY, JSON.stringify({ ...drawer, day: todayKey() }));
+        } catch {}
+        return drawer;
+      }
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err?.error || `Cash drawer not updated (${res.status})`);
+    } catch (e: any) {
+      if (e?.message && !/fetch|network/i.test(e.message)) throw e;
+    }
+
+    // Backend unreachable: keep a local note so the screen stays right for today
+    const drawer = readLocalDrawer();
     const amt = Number(action.amount || 0);
-
-    if (action.type === 'CASH_IN') {
-      drawer.cashIn = Number(drawer.cashIn || 0) + amt;
-    } else if (action.type === 'CASH_OUT') {
-      drawer.cashOut = Number(drawer.cashOut || 0) + amt;
-    } else if (action.type === 'CLOSE') {
+    if (action.type === 'CASH_IN') drawer.cashIn = Number(drawer.cashIn || 0) + amt;
+    else if (action.type === 'CASH_OUT') drawer.cashOut = Number(drawer.cashOut || 0) + amt;
+    else if (action.type === 'CLOSE') {
       drawer.status = 'closed';
-      drawer.closingCash = drawer.openingFloat + drawer.cashSales + drawer.cashIn - drawer.cashOut;
+      drawer.closingCash = action.amount !== undefined ? amt : drawer.openingFloat + drawer.cashSales + drawer.cashIn - drawer.cashOut;
     }
-
-    localStorage.setItem('omnipos_cash_drawer', JSON.stringify(drawer));
-
-    if (typeof navigator === 'undefined' || navigator.onLine) {
-      try {
-        const base = await resolveApiUrl();
-        const tenantHeaders = await getTenantHeaders();
-        await fetch(`${base}/api/cash-drawer/action`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...tenantHeaders },
-          body: JSON.stringify({ id: drawer.id, ...action }),
-        });
-      } catch {}
-    }
-
+    localStorage.setItem(LOCAL_DRAWER_KEY, JSON.stringify(drawer));
     return drawer;
+  },
+
+  /** Who did what: the activity log kept by the backend. */
+  async fetchActivityLog(filters: {
+    from?: string;
+    to?: string;
+    user?: string;
+    entity?: string;
+    status?: string;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  } = {}): Promise<{ total: number; rows: ActivityLogRow[]; users: string[]; entities: string[] }> {
+    const base = await resolveApiUrl();
+    const tenantHeaders = await getTenantHeaders();
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(filters)) {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+    }
+    const res = await fetch(`${base}/api/activity-log?${qs.toString()}`, { headers: tenantHeaders });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err?.error || `Activity log could not be loaded (${res.status})`);
+    }
+    return res.json();
+  },
+
+  /** Record an app event the backend does not see by itself (sign-in, staff accounts, printing…). Never throws. */
+  async logActivity(entry: { action: string; entity: string; summary: string; entityId?: string; details?: unknown; amount?: number; userName?: string; userRole?: string }): Promise<void> {
+    // Taken now, before any await: on sign-out the session is cleared right after this call
+    const userHeader = getUserHeader();
+    try {
+      const base = await resolveApiUrl();
+      const tenantHeaders = await getTenantHeaders();
+      await fetch(`${base}/api/activity-log`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...tenantHeaders, ...userHeader },
+        body: JSON.stringify({ ...entry, at: new Date().toISOString() }),
+      });
+    } catch {
+      /* the log never blocks the app */
+    }
   },
 
   /**
@@ -2069,11 +2165,14 @@ export const posApi = {
     const existing = await offlineDb.stockMovements.get(id);
     const by = currentUserName() || null;
     const stockChanged = !!existing && movementStockChanged(existing, patch);
+    if (stockChanged && existing && isSaleLinkedMovement(existing)) {
+      throw new Error('This stock entry belongs to a sale or a sales return. Use Sales Return on the bill to change it.');
+    }
     const newId = stockChanged ? `${id}_c${Date.now().toString(36)}` : undefined;
     const body = { ...patch, ...(newId ? { newId } : {}), createdBy: by };
 
     const remote = await sendStockRequest('PUT', `/api/stock-movements/${encodeURIComponent(id)}`, body);
-    if (remote && !remote.ok && (remote.status === 400 || remote.status === 403)) {
+    if (remote && !remote.ok && (remote.status === 400 || remote.status === 403 || remote.status === 409)) {
       throw new Error(remote.error || 'The stock entry could not be changed.');
     }
 
@@ -2112,10 +2211,13 @@ export const posApi = {
     const existing = await offlineDb.stockMovements.get(id);
     if (existing?.reversalOf) throw new Error('A reversal entry cannot itself be reversed.');
     if (existing?.reversedAt) return;
+    if (isSaleLinkedMovement(existing || { id })) {
+      throw new Error('This stock entry belongs to a sale or a sales return. Use Sales Return on the bill instead of reversing it here.');
+    }
     const by = currentUserName() || null;
 
     const remote = await sendStockRequest('POST', `/api/stock-movements/${encodeURIComponent(id)}/reverse`, { createdBy: by, reason });
-    if (remote && !remote.ok && (remote.status === 400 || remote.status === 403)) {
+    if (remote && !remote.ok && (remote.status === 400 || remote.status === 403 || remote.status === 409)) {
       throw new Error(remote.error || 'The stock entry could not be reversed.');
     }
 
@@ -2279,6 +2381,8 @@ export const posApi = {
    * Save Order with Tenant Header & Instant Local Stock Deduction
    */
   async saveOrder(order: Order): Promise<Order> {
+    // The cashier who rang up the sale is kept on the bill and its stock entries
+    if (!order.createdBy) order = { ...order, createdBy: currentUserName() };
     const localOrder: LocalOrder = {
       ...order,
       synced: 0,
@@ -2326,6 +2430,7 @@ export const posApi = {
                     unitPrice: Number(line.unitPrice || 0) || null,
                     reason: 'POS Sale',
                     note: `Sale Order #${order.id}`,
+                    createdBy: order.createdBy || 'POS',
                     date: order.createdAt || new Date().toISOString(),
                   });
                 }

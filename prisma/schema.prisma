@@ -71,6 +71,7 @@ model Order {
   stage           String      @default("paid") // "cart" | "kot" | "billed" | "paid"
   totalAmount     Float       @default(0)
   refundedAmount  Float       @default(0)
+  createdBy       String?     // cashier who made the sale
   syncStatus      String      @default("synced") // "pending" | "synced" | "failed"
   isSynced        Boolean     @default(false)
   createdAt       DateTime    @default(now())
@@ -277,6 +278,7 @@ model Expense {
   description String?
   vendorName  String?
   receiptNo   String?
+  createdBy   String?
   date        DateTime @default(now())
   createdAt   DateTime @default(now())
 }
@@ -292,6 +294,27 @@ model CashDrawer {
   status       String   @default("open") // "open" | "closed"
   closedAt     DateTime?
   notes        String?
+}
+
+/// Who did what: every change made through the app (sales, returns, stock, prices, khata, settings…)
+model ActivityLog {
+  id        String   @id @default(cuid())
+  at        DateTime @default(now())
+  userName  String?
+  userRole  String?
+  action    String   // e.g. "sale.create", "stock.in", "product.update"
+  entity    String   // e.g. "Sale", "Stock In", "Product"
+  entityId  String?
+  summary   String
+  details   String?  // JSON
+  amount    Float?
+  status    String   @default("ok") // "ok" | "refused" | "failed"
+  source    String   @default("api") // "api" | "app"
+  method    String?
+  path      String?
+
+  @@index([at])
+  @@index([userName])
 }
 
 model AppSetting {
