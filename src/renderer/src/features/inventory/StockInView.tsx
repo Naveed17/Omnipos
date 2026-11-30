@@ -588,6 +588,28 @@ export function StockInView(): React.JSX.Element {
   // The pack level the line is received in (null = base unit)
   const receiveLevel = conversion ? conversion.levels.find((l) => l.key === watchedReceiveUnit) || null : null;
 
+  // Unrounded cost per stock unit from the last unit switch (so 1000 → 3.33 → 1000, not 999)
+  const baseCostRef = React.useRef<{ shown: number; base: number } | null>(null);
+  /**
+   * Change the unit the line is received in. The cost per stock unit stays the same, so the
+   * cost field is converted (Rs 8 / TABLET → Rs 2400 / CARTON of 300) and the margin does not jump.
+   * The user can still overwrite it with the supplier's pack price.
+   */
+  const changeReceiveUnit = (next: string) => {
+    const factorOf = (key: string) => conversion?.levels.find((l) => l.key === key)?.factor || 1;
+    const prevFactor = factorOf(form.getValues('receiveUnit') || 'base');
+    const nextFactor = factorOf(next);
+    form.setValue('receiveUnit', next);
+    const shown = Number(form.getValues('unitPrice')) || 0;
+    if (shown > 0 && prevFactor !== nextFactor) {
+      const last = baseCostRef.current;
+      const base = last && last.shown === shown ? last.base : shown / prevFactor;
+      const converted = Math.round(base * nextFactor * 100) / 100;
+      baseCostRef.current = { shown: converted, base };
+      form.setValue('unitPrice', converted);
+    }
+  };
+
   // Per-size / variant allocation state for stock receiving
   const [variantStockInQty, setVariantStockInQty] = useState<Record<string, number>>({});
 
@@ -1651,6 +1673,9 @@ export function StockInView(): React.JSX.Element {
                         }
                         // Last purchase cost; a new item starts empty (the retail price is not a cost)
                         form.setValue('unitPrice', Number(prod.costPrice) > 0 ? Number(prod.costPrice) : 0);
+                        // The stored cost is per stock unit, so a new item starts in the stock unit
+                        form.setValue('receiveUnit', 'base');
+                        baseCostRef.current = null;
                         form.setValue('newRetailPrice', Number(prod.price) > 0 ? Number(prod.price) : 0);
                       } else {
                         form.setValue('selectedProductId', '');
@@ -1819,7 +1844,7 @@ export function StockInView(): React.JSX.Element {
                 <div className={styles.detailStatBox}>
                   <span className={styles.detailStatLabel}>Cost vs Selling</span>
                   <span className={styles.detailStatVal}>
-                    PKR {(watchedPrice || selectedProduct.costPrice || 0).toLocaleString()}{receiveLevel ? ` / ${receiveLevel.unit}` : ''}{' '}
+                    PKR {(watchedPrice || (selectedProduct.costPrice || 0) * (receiveLevel?.factor || 1)).toLocaleString()}{receiveLevel ? ` / ${receiveLevel.unit}` : ''}{' '}
                     <span className={styles.detailStatSubtext}>
                       / {selectedProduct.price ? `Sale: PKR ${selectedProduct.price.toLocaleString()}` : ''}
                     </span>
@@ -2015,7 +2040,7 @@ export function StockInView(): React.JSX.Element {
                           .reverse()
                           .map((l) => ({ value: l.key, label: `${l.unit} (1 = ${l.factor} ${conversion.base})` })),
                       ]}
-                      onChange={(val) => field.onChange(val || 'base')}
+                      onChange={(val) => changeReceiveUnit(val || 'base')}
                     />
                   )}
                 />
