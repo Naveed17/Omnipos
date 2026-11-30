@@ -26,6 +26,7 @@
     "asar": true,
     "files": [
       "out/**/*",
+      "resources/**/*",
       "package.json"
     ],
     "extraResources": [
@@ -39,6 +40,7 @@
       }
     ],
     "win": {
+      "icon": "resources/icon.ico",
       "target": [
         "nsis"
       ],
@@ -50,7 +52,10 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Omnipos"
+      "shortcutName": "Omnipos",
+      "installerIcon": "resources/icon.ico",
+      "uninstallerIcon": "resources/icon.ico",
+      "installerHeaderIcon": "resources/icon.ico"
     },
     "directories": {
       "output": "release"
