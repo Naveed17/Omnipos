@@ -14,6 +14,7 @@ import {
 import { parseRefundItems, returnedQtyByLine, billPriceFactor, lineRefundValue } from '@shared/refunds';
 import { nextQuoteNumber, sameQuoteNumber, nextCreditNoteNumber, applyQuotationSale, nextYearlyNumber } from '@shared/quotes';
 import { computeKhataAging } from '@shared/khataAging';
+import { computeProfitReport } from '@shared/salesReport';
 import { evaluateStockAlerts, readLowStockDefault, alertLimitFor, LOW_STOCK_DEFAULT_SETTING } from './stockAlerts';
 
 export function saveBase64Image(dataUrlOrBase64: string, prefix: string): string | null {
@@ -96,6 +97,53 @@ export function normalizePhone(v: unknown): string {
 }
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
+
+const DEFAULT_OPENING_FLOAT = 5000;
+
+/**
+ * Today's cash drawer, created on first use. Every cash movement (sale refunds, supplier cash,
+ * khata cash collected, expenses) is posted to the drawer of the day it happened, so a drawer
+ * left open overnight never collects the next day's cash. A new day opens with the cash the
+ * last drawer was closed with.
+ */
+export async function todaysDrawer(tx: any) {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const today = await tx.cashDrawer.findFirst({ where: { date: { gte: start } }, orderBy: { date: 'desc' } });
+  if (today) return today;
+  const last = await tx.cashDrawer.findFirst({ where: { date: { lt: start } }, orderBy: { date: 'desc' } });
+  const carried = last && last.status === 'closed' && Number(last.closingCash) >= 0 ? Number(last.closingCash) : DEFAULT_OPENING_FLOAT;
+  return tx.cashDrawer.create({
+    data: { openingFloat: carried, cashSales: 0, cashIn: 0, cashOut: 0, status: 'open' },
+  });
+}
+
+/** Cash taken at the counter on the drawer's day: cash bills plus the cash part of split bills. */
+export async function cashSalesForDay(tx: any, day: Date): Promise<number> {
+  const start = new Date(day);
+  start.setHours(0, 0, 0, 0);
+  const end = new Date(start);
+  end.setDate(end.getDate() + 1);
+  const orders = await tx.order.findMany({
+    where: { createdAt: { gte: start, lt: end }, stage: { in: ['paid', 'refunded'] } },
+    select: { totalAmount: true, paymentMode: true, splitPayments: true },
+  });
+  let cash = 0;
+  for (const o of orders) {
+    const mode = String(o.paymentMode || 'cash').toLowerCase();
+    if (mode === 'cash') cash += Number(o.totalAmount || 0);
+    else if (mode === 'split' && o.splitPayments) {
+      try {
+        const split = typeof o.splitPayments === 'string' ? JSON.parse(o.splitPayments) : o.splitPayments;
+        cash += Number(split?.cash || 0);
+      } catch {
+        /* unreadable split: no cash counted */
+      }
+    }
+  }
+  return round2(cash);
+}
+
 const toOptionalStr = (v: unknown): string | null => (v === undefined || v === null || v === '' ? null : String(v));
 
 export function saleMovementId(orderId: string, lineIndex: number): string {
@@ -171,23 +219,25 @@ export function recipeMovementId(orderId: string, lineIndex: number, ingredientI
   return `sale_${orderId}_${lineIndex}_r${ingredientIndex}`;
 }
 
-/** Deduct a sold menu item's recipe ingredients and log each as a 'Recipe Usage' out movement. */
-async function consumeRecipeIngredients(order: any, lineIndex: number, line: any, product: any): Promise<void> {
-  const db = getPrisma();
+/**
+ * Deduct a sold menu item's recipe ingredients and log each as a 'Recipe Usage' out movement,
+ * inside the sale's transaction. Returns the ingredient ids whose stock changed.
+ */
+async function consumeRecipeIngredients(tx: any, order: any, lineIndex: number, line: any, product: any, by?: string | null): Promise<string[]> {
   const lines = recipeLinesFor(parseRecipe(product.recipe), line.variantLabel);
-  if (lines.length === 0) return;
+  const touched: string[] = [];
+  if (lines.length === 0) return touched;
   const soldQty = baseQuantity(line, product);
 
   for (let k = 0; k < lines.length; k++) {
     const r = lines[k];
     const used = round3(r.quantity * soldQty);
     if (used <= 0) continue;
-    try {
-      await db.$transaction(async (tx: any) => {
+    {
         const ingredient = await tx.product.findUnique({ where: { id: r.ingredientId } });
-        if (!ingredient || ingredient.openingStock === null || ingredient.openingStock === undefined) return;
+        if (!ingredient || ingredient.openingStock === null || ingredient.openingStock === undefined) continue;
         const id = recipeMovementId(order.id, lineIndex, k);
-        if (await tx.stockMovement.findUnique({ where: { id } })) return;
+        if (await tx.stockMovement.findUnique({ where: { id } })) continue;
         await tx.stockMovement.create({
           data: {
             id,
@@ -198,7 +248,7 @@ async function consumeRecipeIngredients(order: any, lineIndex: number, line: any
             quantity: used,
             unitCost: ingredient.costPrice ?? null,
             reason: 'Recipe Usage',
-            createdBy: 'POS',
+            createdBy: by || 'POS',
             note: `Sale Order #${order.id}: ${soldQty} × ${product.name}${line.variantLabel ? ` (${line.variantLabel})` : ''}`,
             date: order.createdAt || new Date(),
           },
@@ -209,12 +259,10 @@ async function consumeRecipeIngredients(order: any, lineIndex: number, line: any
         });
         await consumeFefo(tx, ingredient.id, used, id);
         await syncProductNearestBatch(tx, ingredient.id);
-        await evaluateStockAlerts(tx, [ingredient.id]);
-      });
-    } catch (err) {
-      console.warn(`[Recipe] Failed to consume ingredient ${r.ingredientId} for ${product.id}:`, err);
+        touched.push(ingredient.id);
     }
   }
+  return touched;
 }
 
 /**
@@ -1215,9 +1263,11 @@ export function registerRoutes(app: Express): void {
           include: { lines: true },
         });
         if (existing) {
-          return res.json(existing);
+          res.locals.skipActivityLog = true; // a re-post of a sale already recorded
+          return res.json(presentOrder(existing));
         }
       }
+      const cashier = toOptionalStr(orderData.cashierName || orderData.createdBy) || requestUser(req)?.name || null;
 
       const rawLines = Array.isArray(lines) ? lines : [];
       const orderLines = await Promise.all(
@@ -1253,17 +1303,74 @@ export function registerRoutes(app: Express): void {
         })
       );
 
-      const order = await db.order.create({
-        data: {
-          ...sanitizeOrder(orderData),
-          isSynced: true,
-          updatedAt: new Date(),
-          lines: {
-            create: orderLines,
+      // The sale, its stock deduction and its ledger entries are written together: a sale can
+      // never be saved without its stock leaving the shelf, nor stock leave without the sale.
+      const touched: string[] = [];
+      const order = await db.$transaction(async (tx: any) => {
+        const created = await tx.order.create({
+          data: {
+            ...sanitizeOrder(orderData),
+            createdBy: cashier,
+            isSynced: true,
+            updatedAt: new Date(),
+            lines: {
+              create: orderLines,
+            },
           },
-        },
-        include: { lines: true },
+          include: { lines: true },
+        });
+
+        // Deduct inventory stock (incl. size/variant stock) for each sold product line and write
+        // an 'out' movement so the Stock Movement Ledger reconciles with sales.
+        for (let idx = 0; idx < rawLines.length; idx++) {
+          const line = rawLines[idx];
+          const productId = orderLines[idx]?.productId;
+          if (!productId) continue;
+          const product = await tx.product.findUnique({ where: { id: productId } });
+          if (!product) continue;
+          if (product.openingStock !== null && product.openingStock !== undefined) {
+            const movementId = saleMovementId(created.id, idx);
+            if (!(await tx.stockMovement.findUnique({ where: { id: movementId } }))) {
+              const soldQty = baseQuantity(line, product);
+              await tx.stockMovement.create({
+                data: {
+                  id: movementId,
+                  module: created.module || product.module || 'minimart',
+                  productId: product.id,
+                  productName: line.variantLabel ? `${product.name} (${line.variantLabel})` : product.name,
+                  type: 'out',
+                  quantity: soldQty,
+                  // Cost at the moment of sale: what the profit report charges as COGS
+                  unitCost: product.costPrice ?? null,
+                  unitPrice: Number(line.unitPrice || 0) || null,
+                  reason: 'POS Sale',
+                  note: `Sale Order #${created.id}`,
+                  createdBy: cashier || 'POS',
+                  date: created.createdAt || new Date(),
+                },
+              });
+              const updatedVariants = adjustVariantStockJson(product.variants, line.variantLabel, -soldQty);
+              await tx.product.update({
+                where: { id: product.id },
+                data: {
+                  openingStock: Math.max(0, round3(Number(product.openingStock) - soldQty)),
+                  ...(updatedVariants !== null ? { variants: updatedVariants } : {}),
+                  updatedAt: new Date(),
+                },
+              });
+              await consumeFefo(tx, product.id, soldQty, movementId);
+              await syncProductNearestBatch(tx, product.id);
+              touched.push(product.id);
+            }
+          }
+          // Recipe (bill of materials): consume the ingredients of the sold menu item
+          touched.push(...(await consumeRecipeIngredients(tx, created, idx, line, product, cashier)));
+        }
+        return created;
       });
+      if (touched.length > 0) {
+        await evaluateStockAlerts(db, Array.from(new Set(touched))).catch((e: any) => console.warn('[StockAlert]', e));
+      }
 
       // Auto-create Kitchen Ticket for Fast Food orders so kitchen staff sees prep card immediately
       if (order.module === 'fastfood') {
@@ -1280,65 +1387,6 @@ export function registerRoutes(app: Express): void {
           });
         } catch (ktErr) {
           console.warn('[KitchenTicket] Auto-create error:', ktErr);
-        }
-      }
-
-      // Deduct inventory stock (incl. size/variant stock) for each sold product line
-      // and write an 'out' movement so the Stock Movement Ledger reconciles with sales.
-      if (Array.isArray(lines)) {
-        for (let idx = 0; idx < lines.length; idx++) {
-          const line = lines[idx];
-          if (line.productId) {
-            try {
-              const product = await db.product.findUnique({
-                where: { id: String(line.productId) },
-              });
-              if (product && product.openingStock !== null && product.openingStock !== undefined) {
-                const soldQty = baseQuantity(line, product);
-                const newStock = Math.max(0, round3(product.openingStock - soldQty));
-                const updatedVariants = adjustVariantStockJson(product.variants, line.variantLabel, -soldQty);
-                await db.product.update({
-                  where: { id: String(line.productId) },
-                  data: {
-                    openingStock: newStock,
-                    ...(updatedVariants !== null ? { variants: updatedVariants } : {}),
-                    updatedAt: new Date(),
-                  },
-                });
-
-                try {
-                  await db.stockMovement.create({
-                    data: {
-                      id: saleMovementId(order.id, idx),
-                      module: order.module || product.module || 'minimart',
-                      productId: product.id,
-                      productName: line.variantLabel ? `${product.name} (${line.variantLabel})` : product.name,
-                      type: 'out',
-                      quantity: soldQty,
-                      unitCost: product.costPrice ?? null,
-                      unitPrice: Number(line.unitPrice || 0) || null,
-                      reason: 'POS Sale',
-                      note: `Sale Order #${order.id}`,
-                      createdBy: toOptionalStr(orderData.cashierName || orderData.createdBy) || 'POS',
-                      date: order.createdAt || new Date(),
-                    },
-                  });
-                  await consumeFefo(db, product.id, soldQty, saleMovementId(order.id, idx));
-                  await syncProductNearestBatch(db, product.id);
-                  await evaluateStockAlerts(db, [product.id]);
-                } catch (movErr) {
-                  console.warn(`[Inventory] Sale movement not recorded for ${product.id}:`, movErr);
-                }
-              }
-
-              // Recipe (bill of materials): consume the ingredients of the sold menu item
-              if (product) {
-                await consumeRecipeIngredients(order, idx, line, product);
-              }
-            } catch (stockErr) {
-              console.error(`[Inventory] Failed to deduct stock for product ${line.productId}:`, stockErr);
-            }
-          }
         }
       }
 
@@ -1547,7 +1595,7 @@ export function registerRoutes(app: Express): void {
 
         // Cash refunds leave today's drawer. A catch-up replay of an old return must not.
         if (pMode === 'cash' && totalRefund > 0 && !isReplay) {
-          const drawer = await tx.cashDrawer.findFirst({ where: { status: 'open' }, orderBy: { date: 'desc' } });
+          const drawer = await todaysDrawer(tx);
           if (drawer) {
             await tx.cashDrawer.update({
               where: { id: drawer.id },
@@ -1814,7 +1862,7 @@ export function registerRoutes(app: Express): void {
   /** Take cash out of today's open drawer (supplier paid in cash). */
   async function drawerCashOut(tx: any, amount: number) {
     if (!(amount > 0)) return;
-    const drawer = await tx.cashDrawer.findFirst({ where: { status: 'open' }, orderBy: { date: 'desc' } });
+    const drawer = await todaysDrawer(tx);
     if (drawer) await tx.cashDrawer.update({ where: { id: drawer.id }, data: { cashOut: round2(Number(drawer.cashOut || 0) + amount) } });
   }
 
@@ -1947,6 +1995,17 @@ export function registerRoutes(app: Express): void {
     const original = await tx.stockMovement.findUnique({ where: { id } });
     if (!original) return { notFound: true };
     if (original.reversalOf) throw Object.assign(new Error('A reversal entry cannot itself be reversed.'), { status: 400 });
+    // Stock that left through a sale (or came back through a return) is tied to that bill: undoing
+    // it here would put the stock back while the sale still counts. A sales return does it properly.
+    if (
+      String(original.id).startsWith('sale_') ||
+      ['POS Sale', 'Recipe Usage', 'Sales Return / Customer Refund'].includes(String(original.reason || ''))
+    ) {
+      throw Object.assign(
+        new Error('This stock entry belongs to a sale or a sales return. Use Sales Return on the bill instead of reversing it here.'),
+        { status: 409 },
+      );
+    }
     const reversalId = `rev_${original.id}`;
     if (original.reversedAt) {
       return { original, reversal: await tx.stockMovement.findUnique({ where: { id: reversalId } }), alreadyReversed: true };
@@ -3056,7 +3115,7 @@ export function registerRoutes(app: Express): void {
         const today = new Date();
         const sameDay = when.toDateString() === today.toDateString();
         if (type === 'CREDIT' && !reversalOf && String(body.paymentMethod || '').toLowerCase() === 'cash' && sameDay) {
-          const drawer = await tx.cashDrawer.findFirst({ where: { status: 'open' }, orderBy: { date: 'desc' } });
+          const drawer = await todaysDrawer(tx);
           if (drawer) {
             await tx.cashDrawer.update({ where: { id: drawer.id }, data: { cashIn: Number(drawer.cashIn || 0) + amount } });
           }
@@ -3068,7 +3127,7 @@ export function registerRoutes(app: Express): void {
           String(original.paymentMethod || '').toLowerCase() === 'cash' &&
           new Date(original.date).toDateString() === today.toDateString()
         ) {
-          const drawer = await tx.cashDrawer.findFirst({ where: { status: 'open' }, orderBy: { date: 'desc' } });
+          const drawer = await todaysDrawer(tx);
           if (drawer) {
             await tx.cashDrawer.update({ where: { id: drawer.id }, data: { cashIn: Math.max(0, Number(drawer.cashIn || 0) - amount) } });
           }
@@ -3259,18 +3318,44 @@ export function registerRoutes(app: Express): void {
     }
   });
 
+  /**
+   * Record an expense. Idempotent by the app's id (the till posts it straight away and again
+   * from its offline queue; it used to be stored twice and counted twice in the P&L).
+   * A cash expense paid today leaves today's drawer.
+   */
   app.post('/api/expenses', async (req: Request, res: Response) => {
     try {
-      const expense = await db.expense.create({
-        data: {
-          category: req.body.category || 'Other',
-          amount: parseFloat(req.body.amount) || 0,
-          paymentMode: req.body.paymentMode || 'cash',
-          description: req.body.description || null,
-          vendorName: req.body.vendorName || null,
-          receiptNo: req.body.receiptNo || null,
-          date: req.body.date ? new Date(req.body.date) : new Date(),
-        },
+      const b = req.body || {};
+      const id = toOptionalStr(b.id);
+      const amount = round2(parseFloat(b.amount) || 0);
+      if (!(amount > 0)) return res.status(400).json({ error: 'Expense amount must be greater than zero.' });
+      const expense = await db.$transaction(async (tx: any) => {
+        if (id) {
+          const existing = await tx.expense.findUnique({ where: { id } });
+          if (existing) {
+            res.locals.skipActivityLog = true;
+            return existing;
+          }
+        }
+        const date = b.date ? new Date(b.date) : new Date();
+        const created = await tx.expense.create({
+          data: {
+            ...(id ? { id } : {}),
+            category: b.category || 'Other',
+            amount,
+            paymentMode: b.paymentMode || 'cash',
+            description: b.description || null,
+            vendorName: b.vendorName || null,
+            receiptNo: b.receiptNo || null,
+            createdBy: toOptionalStr(b.createdBy) || requestUser(req)?.name || null,
+            date: Number.isNaN(date.getTime()) ? new Date() : date,
+          },
+        });
+        if (String(created.paymentMode).toLowerCase() === 'cash' && new Date(created.date).toDateString() === new Date().toDateString()) {
+          const drawer = await todaysDrawer(tx);
+          await tx.cashDrawer.update({ where: { id: drawer.id }, data: { cashOut: round2(Number(drawer.cashOut || 0) + amount) } });
+        }
+        return created;
       });
       res.json(expense);
     } catch (err: any) {
@@ -3278,28 +3363,17 @@ export function registerRoutes(app: Express): void {
     }
   });
 
+  /** Today's drawer with its cash sales worked out from today's bills (never stored stale). */
+  async function presentDrawer(tx: any, drawer: any) {
+    const cashSales = await cashSalesForDay(tx, new Date(drawer.date));
+    const expectedCash = round2(Number(drawer.openingFloat || 0) + cashSales + Number(drawer.cashIn || 0) - Number(drawer.cashOut || 0));
+    return { ...drawer, cashSales, expectedCash };
+  }
+
   app.get('/api/cash-drawer', async (_req: Request, res: Response) => {
     try {
-      const todayStart = new Date();
-      todayStart.setHours(0, 0, 0, 0);
-
-      let drawer = await db.cashDrawer.findFirst({
-        where: { date: { gte: todayStart } },
-        orderBy: { date: 'desc' },
-      });
-
-      if (!drawer) {
-        drawer = await db.cashDrawer.create({
-          data: {
-            openingFloat: 5000,
-            cashSales: 0,
-            cashIn: 0,
-            cashOut: 0,
-            status: 'open',
-          },
-        });
-      }
-      res.json(drawer);
+      const drawer = await todaysDrawer(db);
+      res.json(await presentDrawer(db, drawer));
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -3307,99 +3381,55 @@ export function registerRoutes(app: Express): void {
 
   app.post('/api/cash-drawer/action', async (req: Request, res: Response) => {
     try {
-      const { id, type, amount, notes } = req.body; // type: "CASH_IN" | "CASH_OUT" | "CLOSE"
-      const drawer = await db.cashDrawer.findUniqueOrThrow({ where: { id } });
-      const num = parseFloat(amount) || 0;
-
-      let updated;
-      if (type === 'CASH_IN') {
-        updated = await db.cashDrawer.update({
-          where: { id },
-          data: { cashIn: drawer.cashIn + num, notes },
-        });
-      } else if (type === 'CASH_OUT') {
-        updated = await db.cashDrawer.update({
-          where: { id },
-          data: { cashOut: drawer.cashOut + num, notes },
-        });
-      } else if (type === 'CLOSE') {
-        const expected = drawer.openingFloat + drawer.cashSales + drawer.cashIn - drawer.cashOut;
-        updated = await db.cashDrawer.update({
-          where: { id },
-          data: { status: 'closed', closingCash: num || expected, closedAt: new Date(), notes },
-        });
+      const { type, amount, notes } = req.body || {}; // type: "CASH_IN" | "CASH_OUT" | "CLOSE"
+      if (!['CASH_IN', 'CASH_OUT', 'CLOSE'].includes(String(type))) {
+        return res.status(400).json({ error: 'Unknown drawer action.' });
       }
-      res.json(updated);
+      const num = round2(parseFloat(amount) || 0);
+      const updated = await db.$transaction(async (tx: any) => {
+        // Always today's drawer (the app used to send a local id the backend never had)
+        const drawer = await todaysDrawer(tx);
+        if (type === 'CASH_IN') {
+          return tx.cashDrawer.update({ where: { id: drawer.id }, data: { cashIn: round2(Number(drawer.cashIn || 0) + num), notes: notes ?? drawer.notes } });
+        }
+        if (type === 'CASH_OUT') {
+          return tx.cashDrawer.update({ where: { id: drawer.id }, data: { cashOut: round2(Number(drawer.cashOut || 0) + num), notes: notes ?? drawer.notes } });
+        }
+        const cashSales = await cashSalesForDay(tx, new Date(drawer.date));
+        const expected = round2(Number(drawer.openingFloat || 0) + cashSales + Number(drawer.cashIn || 0) - Number(drawer.cashOut || 0));
+        const counted = amount === undefined || amount === null || amount === '' ? expected : num;
+        return tx.cashDrawer.update({
+          where: { id: drawer.id },
+          data: { status: 'closed', cashSales, closingCash: counted, closedAt: new Date(), notes: notes ?? drawer.notes },
+        });
+      });
+      res.json(await presentDrawer(db, updated));
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
   });
 
   // ── Analytics & Profit/Loss Report ──
-  app.get('/api/reports/analytics', async (_req: Request, res: Response) => {
+  /**
+   * Profit & loss for a period (?from=&to= ISO dates; default: all time). Same arithmetic as the
+   * Reports screen (src/shared/salesReport.ts): settled sales only, returns by credit-note date,
+   * cost of goods from the stock ledger.
+   */
+  app.get('/api/reports/analytics', async (req: Request, res: Response) => {
     try {
-      const orders = await db.order.findMany({ include: { lines: true } });
-      const expenses = await db.expense.findMany();
-      const products = await db.product.findMany();
-      let refunds: any[] = [];
-      try {
-        refunds = await (db as any).orderRefund.findMany();
-      } catch {}
-
-      let totalGrossSales = 0;
-      let totalDiscounts = 0;
-      let totalSalesAfterDiscount = 0;
-
-      for (const ord of orders) {
-        const sub = (ord.lines || []).reduce((s: number, l: any) => s + (l.unitPrice || 0) * (l.quantity || 1), 0);
-        totalGrossSales += sub;
-        const netOrd = typeof ord.totalAmount === 'number' && ord.totalAmount >= 0
-          ? ord.totalAmount
-          : Math.max(0, sub - ((sub * (ord.discountPercent || 0)) / 100));
-        totalSalesAfterDiscount += netOrd;
-        totalDiscounts += Math.max(0, sub - netOrd);
-      }
-
-      const totalRefunds = refunds.reduce((sum: number, r: any) => sum + (r.refundAmount || 0), 0);
-      const netSales = Math.max(0, totalSalesAfterDiscount - totalRefunds);
-      const totalExpenses = expenses.reduce((sum: number, e: any) => sum + (e.amount || 0), 0);
-
-      // Estimate Cost of Goods Sold (COGS)
-      const costMap = new Map<string, number>(products.map((p: any) => [p.id, Number(p.costPrice || (p.price * 0.6))]));
-      let estimatedCOGS = 0;
-      const itemCountMap: Record<string, { name: string; count: number; revenue: number }> = {};
-
-      for (const ord of orders) {
-        for (const line of ord.lines) {
-          const cost = Number((line.productId ? costMap.get(line.productId) : null) || (line.unitPrice * 0.6));
-          estimatedCOGS += cost * line.quantity;
-
-          if (!itemCountMap[line.name]) {
-            itemCountMap[line.name] = { name: line.name, count: 0, revenue: 0 };
-          }
-          itemCountMap[line.name].count += line.quantity;
-          itemCountMap[line.name].revenue += line.unitPrice * line.quantity;
-        }
-      }
-
-      const grossProfit = netSales - estimatedCOGS;
-      const netProfit = grossProfit - totalExpenses;
-      const topSellingItems = Object.values(itemCountMap)
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 5);
-
-      res.json({
-        totalGrossSales,
-        totalDiscounts,
-        totalRefunds,
-        netSales,
-        estimatedCOGS,
-        grossProfit,
-        totalExpenses,
-        netProfit,
-        totalOrdersCount: orders.length,
-        topSellingItems,
-      });
+      const from = req.query.from ? new Date(String(req.query.from)) : new Date(2000, 0, 1);
+      const to = req.query.to ? new Date(String(req.query.to)) : new Date(8640000000000000);
+      const [orders, expenses, products, refunds, movements] = await Promise.all([
+        db.order.findMany({ include: { lines: true } }),
+        db.expense.findMany(),
+        db.product.findMany({ select: { id: true, name: true, costPrice: true, conversionRate: true } }),
+        (db as any).orderRefund.findMany(),
+        db.stockMovement.findMany({
+          where: { id: { startsWith: 'sale_' } },
+          select: { id: true, type: true, quantity: true, unitCost: true, productId: true, reversedAt: true },
+        }),
+      ]);
+      res.json(computeProfitReport({ orders, refunds, expenses, products, movements, start: from, end: to }));
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -3423,6 +3453,8 @@ export function registerRoutes(app: Express): void {
         (db as any).stockBatch.deleteMany(),
         (db as any).batchAllocation.deleteMany(),
         (db as any).stockAlert.deleteMany(),
+        (db as any).orderRefund.deleteMany(),
+        (db as any).quotation.deleteMany(),
         db.expense.deleteMany(),
         db.cashDrawer.deleteMany(),
         db.syncOutbox.deleteMany(),

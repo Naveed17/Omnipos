@@ -108,6 +108,8 @@ export interface Order {
   refundedAmount?: number;
   tokenNo?: number | string;
   tableNo?: string;
+  /** Cashier (signed-in user) who made the sale */
+  createdBy?: string;
   createdAt: string;
   updatedAt: string;
 }

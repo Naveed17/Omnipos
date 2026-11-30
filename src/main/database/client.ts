@@ -442,6 +442,8 @@ export async function initializeDatabase(database: PrismaClient = getPrisma()): 
     ["Vendor", `"creditDays" INTEGER NOT NULL DEFAULT 30`],
     ["Product", `"archivedAt" DATETIME`],
     ["Category", `"profile" TEXT`],
+    ["Order", `"createdBy" TEXT`],
+    ["Expense", `"createdBy" TEXT`],
   ]) {
     try {
       await database.$executeRawUnsafe(`ALTER TABLE "${table}" ADD COLUMN ${col}`);

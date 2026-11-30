@@ -57,6 +57,7 @@ export interface LocalExpense {
   vendorName?: string;
   description?: string;
   date: string;
+  createdBy?: string;
   synced: 0 | 1;
 }
 

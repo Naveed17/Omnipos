@@ -741,13 +741,7 @@ export function StockInView(): React.JSX.Element {
       if (supplier) void vendorStorage.syncWithServer();
       if (data.payment === 'cash' && calcTotal > 0) {
         // This till's drawer copy (the backend drawer was updated with the receipt)
-        try {
-          const drawer = posApi.fetchCashDrawer();
-          if (drawer?.status !== 'closed') {
-            drawer.cashOut = Number(drawer.cashOut || 0) + calcTotal;
-            localStorage.setItem('omnipos_cash_drawer', JSON.stringify(drawer));
-          }
-        } catch {}
+        posApi.adjustLocalDrawer('cashOut', calcTotal);
       }
     },
     onSuccess: () => {

@@ -30,7 +30,8 @@ import {
 } from '@fluentui/react-icons';
 import { useQuery } from '@tanstack/react-query';
 import { posApi } from '@/lib/api';
-import { Product, Order, OrderRefund } from '@shared/types';
+import { Product, Order, OrderRefund, StockMovement } from '@shared/types';
+import { computeProfitReport } from '@shared/salesReport';
 import { formatPKR } from '@/lib/utils';
 
 import { useReportsAnalyticsStyles, useStyles } from './reportsAnalytics.styles';
@@ -47,7 +48,7 @@ function getDateRange(filter: DateFilterType, customStart?: string, customEnd?: 
     const yesterdayEnd = new Date(start.getFullYear(), start.getMonth(), start.getDate(), 23, 59, 59, 999);
     return { start, end: yesterdayEnd };
   } else if (filter === 'week') {
-    start.setDate(start.getDate() - 7);
+    start.setDate(start.getDate() - 6);
   } else if (filter === 'month') {
     start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
   } else if (filter === 'last_month') {
@@ -97,125 +98,37 @@ export function ReportsAnalyticsView(): React.JSX.Element {
   });
 
   const isInitialLoading = (loadingProducts || loadingOrders) && products.length === 0 && orders.length === 0;
-  const isFetching = fetchingOrders || fetchingRefunds || fetchingExpenses;
 
-  // Instant in-memory computation whenever date filter or dataset changes (0ms delay)
+  const { data: movements = [], isFetching: fetchingMovements } = useQuery<StockMovement[]>({
+    queryKey: ['stock-movements', 'all'],
+    queryFn: () => posApi.fetchStockMovements(),
+    staleTime: 60_000,
+  });
+
+  const isFetching = fetchingOrders || fetchingRefunds || fetchingExpenses || fetchingMovements;
+
+  // Same arithmetic as the backend's /api/reports/analytics (src/shared/salesReport.ts):
+  // settled sales only, returns on their own date, cost of goods from the stock ledger.
   const report = useMemo(() => {
     const { start, end } = getDateRange(dateFilter, customStart, customEnd);
-    const startMs = start.getTime();
-    const endMs = end.getTime();
-
-    // Build cost map from product catalog
-    const costMap = new Map<string, number>();
-    products.forEach((p) => {
-      if (typeof p.costPrice === 'number' && p.costPrice > 0) {
-        costMap.set(p.id, p.costPrice);
-        if (p.name) costMap.set(p.name.toLowerCase().trim(), p.costPrice);
-      }
+    const r = computeProfitReport({
+      orders: orders as any,
+      refunds: refunds as any,
+      expenses: allExpenses as any,
+      products: products as any,
+      movements: movements as any,
+      start,
+      end,
     });
-
-    // Filter orders within date range
-    const paidOrders = orders.filter((o) => {
-      if (o.stage !== 'paid') return false;
-      const t = new Date(o.createdAt).getTime();
-      return t >= startMs && t <= endMs;
-    });
-
-    // Filter refunds within date range
-    const filteredRefunds = refunds.filter((r) => {
-      const t = new Date(r.createdAt).getTime();
-      return t >= startMs && t <= endMs;
-    });
-
-    // Filter expenses within date range
-    const filteredExpenses = (allExpenses as any[]).filter((e) => {
-      const t = new Date(e.date || e.createdAt).getTime();
-      return t >= startMs && t <= endMs;
-    });
-
-    let grossSales = 0;
-    let totalDiscounts = 0;
-    let totalSalesAfterDiscount = 0;
-    let calculatedRealCOGS = 0;
-    let totalUnitsSold = 0;
-    let hasRealCostCount = 0;
-
-    paidOrders.forEach((o) => {
-      const sub = (o.lines || []).reduce((s, l) => s + (l.unitPrice || 0) * (l.quantity || 1), 0);
-      grossSales += sub;
-      const netOrd =
-        typeof o.totalAmount === 'number' && o.totalAmount >= 0
-          ? o.totalAmount
-          : Math.max(0, sub - (sub * (o.discountPercent || 0)) / 100);
-      totalSalesAfterDiscount += netOrd;
-      totalDiscounts += Math.max(0, sub - netOrd);
-
-      (o.lines || []).forEach((l) => {
-        const q = Number(l.quantity || 1);
-        totalUnitsSold += q;
-        const cost = l.costPrice || costMap.get(l.productId) || costMap.get(l.name.toLowerCase().trim()) || 0;
-        if (cost > 0) {
-          hasRealCostCount += q;
-          calculatedRealCOGS += cost * q;
-        }
-      });
-    });
-
-    const totalRefunds = filteredRefunds.reduce((sum, r) => sum + (r.refundAmount || 0), 0);
-    const netSales = Math.max(0, totalSalesAfterDiscount - totalRefunds);
-    const totalExpenses = filteredExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-
-    // If at least some items have real costPrice, use real COGS, else fallback to 45%
-    const isRealCostUsed = calculatedRealCOGS > 0;
-    const finalCOGS = isRealCostUsed ? Math.round(calculatedRealCOGS) : Math.round(netSales * 0.45);
-    const grossProfit = Math.max(0, netSales - finalCOGS);
-    const netProfit = grossProfit - totalExpenses;
-
-    const itemMap = new Map<string, { name: string; quantity: number; revenue: number; profit: number }>();
-    paidOrders.forEach((o) => {
-      (o.lines || []).forEach((l) => {
-        const key = l.productId || l.name;
-        const cur = itemMap.get(key) || { name: l.name, quantity: 0, revenue: 0, profit: 0 };
-        const q = Number(l.quantity || 1);
-        const rev = Number(l.unitPrice || 0) * q;
-        const cost = (l.costPrice || costMap.get(l.productId) || costMap.get(l.name.toLowerCase().trim()) || 0) * q;
-        cur.quantity += q;
-        cur.revenue += rev;
-        cur.profit += rev - cost;
-        itemMap.set(key, cur);
-      });
-    });
-
-    const topSellingItems = Array.from(itemMap.values())
-      .sort((a, b) => b.quantity - a.quantity)
-      .slice(0, 5)
-      .map((item) => ({
-        name: item.name,
-        count: item.quantity,
-        revenue: item.revenue,
-        profit: item.profit,
-      }));
-
-    return {
-      totalGrossSales: grossSales,
-      totalDiscounts,
-      totalRefunds,
-      netSales,
-      estimatedCOGS: finalCOGS,
-      isRealCostUsed,
-      totalExpenses,
-      grossProfit,
-      netProfit,
-      totalOrdersCount: paidOrders.length,
-      totalRefundsCount: filteredRefunds.length,
-      topSellingItems,
-    };
-  }, [dateFilter, customStart, customEnd, products, orders, refunds, allExpenses]);
+    return { ...r, topSellingItems: r.topProfitItems.map((i) => ({ name: i.name, count: i.quantity, revenue: i.revenue, profit: i.profit })) };
+  }, [dateFilter, customStart, customEnd, products, orders, refunds, allExpenses, movements]);
 
   const grossSales = report?.totalGrossSales || 0;
   const totalDiscounts = report?.totalDiscounts || 0;
   const totalRefunds = report?.totalRefunds || 0;
-  const netSales = report?.netSales ?? Math.max(0, grossSales - totalRefunds);
+  const netSales = report?.netSales ?? grossSales - totalRefunds;
+  const unitsWithoutCost = report?.unitsWithoutCost || 0;
+  const totalCharges = report?.totalCharges || 0;
   const cogs = report?.estimatedCOGS || 0;
   const isRealCostUsed = report?.isRealCostUsed || false;
   const expenses = report?.totalExpenses || 0;
@@ -239,24 +152,29 @@ export function ReportsAnalyticsView(): React.JSX.Element {
       ['Total Discounts', totalDiscounts],
       ['Sales Returns & Refunds', totalRefunds],
       ['Net Realized Sales', netSales],
-      [`Cost of Goods Sold (${isRealCostUsed ? 'Actual Cost' : 'Estimated'})`, cogs],
+      ['Cost of Goods Sold (from stock ledger)', cogs],
+      ['Units sold with no cost price', unitsWithoutCost],
+      ['Delivery / other charges', totalCharges],
       ['Operational Expenses', expenses],
       ['Net Clean Profit', netProfit],
       ['Net Profit Margin %', `${netMarginPct}%`],
       ['Total Orders Completed', totalOrders],
       [''],
-      ['Top Selling Products', 'Quantity Sold', 'Revenue (PKR)', 'Estimated Profit (PKR)'],
+      ['Top Products by Profit', 'Quantity Sold (net of returns)', 'Revenue (PKR)', 'Profit (PKR)'],
       ...topItems.map((item) => [item.name, item.count, item.revenue, item.profit]),
     ];
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + rows.map((e) => e.join(',')).join('\n');
-    const encodedUri = encodeURI(csvContent);
+    // Quote every cell so names with commas or quotes stay in one column
+    const cell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const csv = rows.map((e) => e.map(cell).join(',')).join('\r\n');
+    const url = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
+    link.setAttribute('href', url);
     link.setAttribute('download', `Omnipos_PL_Report_${dateFilter}_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (
@@ -427,7 +345,9 @@ export function ReportsAnalyticsView(): React.JSX.Element {
           ) : (
             <>
               <Subtitle1 className={styles.salesValue}>{formatPKR(netSales)}</Subtitle1>
-              <Caption1 className={styles.metricSubtext}>Gross sales minus returns</Caption1>
+              <Caption1 className={styles.metricSubtext}>
+                Gross sales − discounts − returns{totalCharges > 0 ? ` (incl. ${formatPKR(totalCharges)} delivery/charges)` : ''}
+              </Caption1>
             </>
           )}
         </div>
@@ -437,8 +357,8 @@ export function ReportsAnalyticsView(): React.JSX.Element {
             <BuildingShop24Regular className={styles.cogsIcon} />
             <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
               <Caption1 className={styles.metricLabel}>Cost of goods (COGS)</Caption1>
-              <Badge size="extra-small" appearance="tint" color={isRealCostUsed ? 'success' : 'informative'}>
-                {isRealCostUsed ? 'Exact cost' : 'Estimated 45%'}
+              <Badge size="extra-small" appearance="tint" color={isRealCostUsed ? 'success' : 'warning'}>
+                {isRealCostUsed ? 'Exact cost' : `${unitsWithoutCost} units no cost`}
               </Badge>
             </div>
           </div>
@@ -451,7 +371,9 @@ export function ReportsAnalyticsView(): React.JSX.Element {
             <>
               <Subtitle1 className={styles.cogsValue}>- {formatPKR(cogs)}</Subtitle1>
               <Caption1 className={styles.metricSubtext}>
-                {isRealCostUsed ? 'Calculated from product cost prices' : 'Direct raw material / wholesale estimate'}
+                {isRealCostUsed
+                  ? 'Cost recorded on each sale in the stock ledger, less returned items'
+                  : `${unitsWithoutCost} sold unit(s) have no cost price — enter their cost; profit is overstated`}
               </Caption1>
             </>
           )}
@@ -605,7 +527,7 @@ export function ReportsAnalyticsView(): React.JSX.Element {
 
               <div className={styles.formulaBox}>
                 <Caption1 className={styles.formulaText}>
-                  Formula: Net Profit = Net Realized Sales ({formatPKR(netSales)}) - {isRealCostUsed ? 'Actual' : 'Estimated'} COGS ({formatPKR(cogs)}) - Expenses ({formatPKR(expenses)}).
+                  Formula: Net Profit = Net Sales ({formatPKR(netSales)}) - COGS ({formatPKR(cogs)}) - Expenses ({formatPKR(expenses)}).
                 </Caption1>
               </div>
             </div>
