@@ -29,6 +29,8 @@ import {
   Money24Filled,
   DataTrending24Regular,
   DataTrending24Filled,
+  History24Regular,
+  History24Filled,
   Settings20Regular,
   WeatherMoon20Regular,
   WeatherSunny20Regular,
@@ -55,9 +57,13 @@ import {
   BarcodeScanner20Regular,
   DocumentBulletList24Regular,
   DocumentBulletList24Filled,
+  Receipt24Regular,
+  Receipt24Filled,
 } from '@fluentui/react-icons';
 import { posApi } from '@/lib/api';
+import { resolveStoreModules } from '@/lib/categoryProfiles';
 import { useAuth } from '@/features/auth/AuthContext';
+import { StockAlertBell } from '@/components/shell/StockAlertBell';
 import { useLicense, LicenseModules } from '@/features/auth/LicenseModulesContext';
 import { MODULE_TO_PERMISSION } from './RouteAccessGate';
 import { useAppTheme } from '@/theme/AppProviders';
@@ -622,7 +628,10 @@ export function FluentSidebar(): React.JSX.Element {
   const styles = useStyles();
   const { mode, toggleTheme } = useAppTheme();
   const { user, logout, hasPermission } = useAuth();
-  const { can } = useLicense();
+  const { can, businessProfiles } = useLicense();
+  const storeMod = resolveStoreModules(can('fastfood'), can('omnimart'), businessProfiles);
+  const retailPosLabel = storeMod.shortRetailLabel === 'Mart' ? 'Mart Counter' : `${storeMod.shortRetailLabel} POS`;
+  const retailItemsLabel = storeMod.shortRetailLabel === 'Mart' ? 'Mart Items' : `${storeMod.shortRetailLabel} Items`;
   const navigate = useNavigate();
   const location = useLocation();
   const isAdmin = user?.role === 'admin' || hasPermission('admin');
@@ -698,17 +707,31 @@ export function FluentSidebar(): React.JSX.Element {
     });
   };
 
-  // Keyboard shortcut Ctrl+B / Cmd+B
+  // Keyboard shortcut Ctrl+B / Cmd+B and global POS shortcut F1 / Alt+P
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
         e.preventDefault();
         toggleSidebar();
+        return;
+      }
+
+      // Universal F1 or Alt+P to jump straight to POS Terminal from anywhere in the app
+      if (e.key === 'F1' || (e.altKey && e.key.toLowerCase() === 'p')) {
+        e.preventDefault();
+        const targetPosRoute = can('omnimart')
+          ? '/pos/omnimart'
+          : can('fastfood')
+            ? '/pos/fastfood'
+            : '/pos/omnimart';
+        if (location.pathname !== targetPosRoute) {
+          navigate(targetPosRoute);
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [can, location.pathname, navigate]);
 
   // Accordion for Products submenu
   const isCatalogActive = location.pathname.startsWith('/catalog');
@@ -789,16 +812,24 @@ export function FluentSidebar(): React.JSX.Element {
         {
           to: '/pos/fastfood',
           label: 'Fast Food POS',
+          badge: 'F1',
           moduleKey: 'fastfood' as const,
           icon: <Food24Regular className={styles.icon19} />,
           activeIcon: <Food24Filled className={styles.icon19} />,
         },
         {
           to: '/pos/omnimart',
-          label: 'Mart Counter',
+          label: retailPosLabel,
+          badge: 'F1',
           moduleKey: 'omnimart' as const,
           icon: <BuildingRetail24Regular className={styles.icon19} />,
           activeIcon: <BuildingRetail24Filled className={styles.icon19} />,
+        },
+        {
+          to: '/orders',
+          label: 'Bills & Invoices',
+          icon: <Receipt24Regular className={styles.icon19} />,
+          activeIcon: <Receipt24Filled className={styles.icon19} />,
         },
         {
           to: '/kitchen',
@@ -825,12 +856,12 @@ export function FluentSidebar(): React.JSX.Element {
           icon: <Tag24Regular className={styles.icon19} />,
           activeIcon: <Tag24Filled className={styles.icon19} />,
           subItems: [
-            { to: '/catalog', label: 'All Products', icon: <Tag20Regular className={styles.icon15} /> },
+            { to: '/catalog', label: 'Catalog Overview', icon: <Tag20Regular className={styles.icon15} /> },
             { to: '/catalog/fastfood', label: 'Fast Food Menu', moduleKey: 'fastfood' as const, icon: <Food24Regular className={styles.icon15} /> },
-            { to: '/catalog/omnimart', label: 'Mart Items', moduleKey: 'omnimart' as const, icon: <BuildingRetail24Regular className={styles.icon15} /> },
+            { to: '/catalog/omnimart', label: retailItemsLabel, moduleKey: 'omnimart' as const, icon: <BuildingRetail24Regular className={styles.icon15} /> },
             { to: '/catalog/categories', label: 'Categories', icon: <Grid20Regular className={styles.icon15} /> },
             { to: '/catalog/barcode-labels', label: 'Barcode Stickers', icon: <BarcodeScanner20Regular className={styles.icon15} /> },
-            { to: '/catalog/new', label: '+ Add New Item', icon: <Add20Regular className={styles.icon15Red} />, isSpecial: true },
+            { to: '/catalog/new', label: 'Add New Item', icon: <Add20Regular className={styles.icon15Red} />, isSpecial: true },
           ],
         },
         {
@@ -853,7 +884,7 @@ export function FluentSidebar(): React.JSX.Element {
           activeIcon: <Box24Filled className={styles.icon19} />,
           subItems: [
             { to: '/inventory/dashboard', label: 'Inventory Dashboard', icon: <Box20Regular className={styles.icon15} /> },
-            { to: '/inventory/stock-in', label: 'Stock In', icon: <ArrowCircleDown20Regular className={styles.icon15} /> },
+            { to: '/inventory/stock-in', label: 'Stock In', icon: <ArrowCircleDown20Regular className={styles.icon15} />, badge: 'F8' },
             { to: '/inventory/stock-out', label: 'Stock Out', icon: <ArrowCircleUp20Regular className={styles.icon15} /> },
             { to: '/inventory/vendors', label: 'Vendors & Suppliers', icon: <PeopleCommunity20Regular className={styles.icon15} /> },
             { to: '/inventory/ledger', label: 'Stock Movement Ledger', icon: <DocumentTableSearch20Regular className={styles.icon15} /> },
@@ -903,6 +934,13 @@ export function FluentSidebar(): React.JSX.Element {
           moduleKey: 'admin' as const,
           icon: <PeopleCommunity24Regular className={styles.icon19} />,
           activeIcon: <PeopleCommunity24Filled className={styles.icon19} />,
+        },
+        {
+          to: '/activity-log',
+          label: 'Activity Log',
+          moduleKey: 'admin' as const,
+          icon: <History24Regular className={styles.icon19} />,
+          activeIcon: <History24Filled className={styles.icon19} />,
         },
       ],
     },
@@ -1228,7 +1266,19 @@ export function FluentSidebar(): React.JSX.Element {
             isAdmin ? styles.toolbarAdmin : styles.toolbarNonAdmin,
             isDark ? styles.toolbarDark : styles.toolbarLight
           )}
+          // One extra column for the stock-alert bell (inventory users)
+          style={
+            !isCollapsed && (isAdmin || hasPermission('inventory'))
+              ? { gridTemplateColumns: `repeat(${isAdmin ? 6 : 4}, 1fr)` }
+              : undefined
+          }
         >
+          {/* 0. Low-stock alerts bell (inventory users only) */}
+          <StockAlertBell
+            className={mergeClasses(styles.toolbarBtn, isDark ? styles.refreshBtnDark : styles.refreshBtnLight)}
+            iconClassName={styles.icon17}
+          />
+
           {/* 1. Light / Dark Theme Button */}
           <button
             type="button"

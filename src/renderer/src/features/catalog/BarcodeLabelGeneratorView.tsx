@@ -1,4 +1,5 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   makeStyles,
   tokens,
@@ -22,17 +23,38 @@ import { storage, KEYS } from '@/lib/storage';
 import { StoreSettings } from '@/features/admin/AdminSettingsView';
 import { ProductAutocomplete } from '@/components/common/ProductAutocomplete';
 import { BarcodeRender } from '@/components/common/BarcodeRender';
+import { CustomSelect } from '@/components/ui';
+import { useAppToast } from '@/context/AppNotificationContext';
+import type { StockMovement } from '@shared/types';
 
 export interface LabelQueueItem {
+  /** product id + size label */
   id: string;
+  productId: string;
   name: string;
   sku: string;
   price: number;
   variant?: string;
   quantity: number;
+  /** Units on hand (null = not stock-tracked) */
+  stock?: number | null;
+  batch?: string | null;
+  expiry?: string | null;
 }
 
-export type SheetLayout = 'a4_40' | 'a4_24' | 'a4_65' | 'thermal_50x25' | 'thermal_38x25' | 'thermal_80mm';
+/** Code-128 encodes printable ASCII only; anything else would not scan as the item's code. */
+const isEncodable = (code: string) => /^[\x20-\x7E]+$/.test(code);
+const PRINTED_PRICES_KEY = 'omnipos_label_prices';
+const readPrinted = (): Record<string, number> => {
+  try {
+    return JSON.parse(localStorage.getItem(PRINTED_PRICES_KEY) || '{}');
+  } catch {
+    return {};
+  }
+};
+const MAX_PER_ITEM = 500;
+
+export type SheetLayout = 'thermal_50x25' | 'thermal_38x25' | 'thermal_40x30' | 'thermal_50x30' | 'thermal_80mm';
 
 const useStyles = makeStyles({
   container: {
@@ -240,12 +262,14 @@ const useStyles = makeStyles({
   },
   sheetPrintArea: {
     display: 'grid',
-    gap: '4px',
-    backgroundColor: '#FFFFFF',
+    gap: '8px',
+    backgroundColor: '#F8FAFC',
     ...shorthands.border('1px', 'solid', '#E2E8F0'),
-    padding: '10px',
-    borderRadius: '6px',
+    padding: '16px',
+    borderRadius: '8px',
     boxSizing: 'border-box',
+    maxHeight: 'calc(100vh - 220px)',
+    overflowY: 'auto',
   },
   emptyPreview: {
     gridColumn: '1 / -1',
@@ -287,6 +311,7 @@ const useStyles = makeStyles({
     fontFamily: 'system-ui, sans-serif',
     overflowX: 'hidden',
     overflowY: 'hidden',
+    boxShadow: '0 1px 3px rgba(0, 0, 0, 0.06)',
   },
   stickerStoreName: {
     fontSize: '7.5px',
@@ -362,8 +387,12 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
   const [queue, setQueue] = useState<LabelQueueItem[]>([]);
   const [productSearch, setProductSearch] = useState('');
 
-  // Layout Configuration
-  const [layout, setLayout] = useState<SheetLayout>('a4_40');
+  // Layout Configuration - Default to 50mm x 25mm thermal roll
+  const [layout, setLayout] = useState<SheetLayout>('thermal_50x25');
+
+  // URL search params for direct SKU linking
+  const [searchParams] = useSearchParams();
+  const skuFromUrl = searchParams.get('sku');
 
   // Customization Options
   const [showStoreName, setShowStoreName] = useState(true);
@@ -371,6 +400,11 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
   const [showVariant, setShowVariant] = useState(true);
   const [showSkuText, setShowSkuText] = useState(true);
   const [showPrice, setShowPrice] = useState(true);
+  const [showBatch, setShowBatch] = useState(false);
+  const [bulkCategory, setBulkCategory] = useState('');
+  const [isAdding, setIsAdding] = useState(false);
+  const { notifySuccess, notifyWarning, notifyError } = useAppToast();
+  const { data: movements = [] } = useQuery<StockMovement[]>({ queryKey: ['stock-movements'], queryFn: () => posApi.fetchStockMovements() });
 
   // Fetch Products
   const { data: products = [] } = useQuery<Product[]>({
@@ -378,30 +412,147 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
     queryFn: () => posApi.fetchProducts(),
   });
 
-  // Add Product to Queue
-  const handleSelectProduct = (prod: Product) => {
-    const sku = prod.skuCode || prod.barcode || `SKU-${prod.id.slice(-6).toUpperCase()}`;
-    setQueue((prev) => {
-      const exists = prev.find((item) => item.sku === sku);
-      if (exists) {
-        return prev.map((item) => (item.sku === sku ? { ...item, quantity: item.quantity + 4 } : item));
-      }
-      return [
-        ...prev,
-        {
-          id: prod.id,
-          name: prod.name,
-          sku,
-          price: prod.price,
-          variant: prod.unit,
-          quantity: 4,
-        },
-      ];
+  /**
+   * Make sure the item (and each of its sizes) has a code the POS can find, saving any code it
+   * gives. A label must carry a code that is on the item, or the scan finds nothing.
+   */
+  const ensureCodes = async (prod: Product): Promise<Product> => {
+    const used = new Set(
+      products.flatMap((p) => [p.skuCode, p.barcode, ...(p.variants || []).flatMap((v: any) => [v.skuCode, v.barcode])].filter(Boolean).map(String))
+    );
+    const fresh = () => {
+      let code = '';
+      do code = `SKU-${Math.floor(10000000 + Math.random() * 90000000)}`;
+      while (used.has(code));
+      used.add(code);
+      return code;
+    };
+    let changed = false;
+    const base = prod.skuCode || prod.barcode || ((changed = true), fresh());
+    const variants = (prod.variants || []).map((v: any) => {
+      if (v.skuCode || v.barcode) return v;
+      changed = true;
+      let code = `${base}-${String(v.label || v.id || 'V').replace(/[^0-9A-Za-z]+/g, '').toUpperCase() || 'V'}`;
+      while (used.has(code)) code = `${code}X`;
+      used.add(code);
+      return { ...v, skuCode: code };
     });
+    if (!changed) return prod;
+    const updated: Product = { ...prod, skuCode: prod.skuCode || (prod.barcode ? prod.skuCode : base), ...(variants.length ? { variants } : {}) };
+    const saved = await posApi.saveProduct(updated);
+    notifySuccess(`Code ${saved.skuCode || saved.barcode} saved on "${prod.name}" so its labels scan at the POS.`);
+    return saved;
   };
 
+  /** Queue lines for an item: one per size (with its own code / price / stock), else one. */
+  const linesFor = (prod: Product, qty?: number, extra?: { batch?: string | null; expiry?: string | null }): LabelQueueItem[] => {
+    const stockQty = (n: unknown) => (n === null || n === undefined ? null : Math.max(0, Math.floor(Number(n) || 0)));
+    const defaultQty = (stock: number | null) => Math.min(MAX_PER_ITEM, qty ?? (stock && stock > 0 ? stock : 1));
+    const batch = extra?.batch ?? prod.batchNumber ?? null;
+    const expiry = extra?.expiry ?? prod.expiryDate ?? null;
+    if (prod.variants && prod.variants.length > 0) {
+      return prod.variants.map((v: any) => {
+        const stock = stockQty(v.stock);
+        return {
+          id: `${prod.id}|${v.label}`,
+          productId: prod.id,
+          name: prod.name,
+          sku: String(v.skuCode || v.barcode || prod.skuCode || prod.barcode || ''),
+          price: v.price !== undefined && v.price !== null ? Number(v.price) : Number(prod.price || 0) + Number(v.priceDelta || 0),
+          variant: v.label,
+          quantity: defaultQty(stock),
+          stock,
+          batch,
+          expiry,
+        };
+      });
+    }
+    const stock = stockQty(prod.openingStock);
+    return [
+      {
+        id: `${prod.id}|`,
+        productId: prod.id,
+        name: prod.name,
+        sku: String(prod.skuCode || prod.barcode || ''),
+        price: Number(prod.price || 0),
+        variant: prod.unit,
+        quantity: defaultQty(stock),
+        stock,
+        batch,
+        expiry,
+      },
+    ];
+  };
+
+  const addProducts = async (list: { prod: Product; qty?: number; batch?: string | null; expiry?: string | null }[]) => {
+    if (list.length === 0) return;
+    setIsAdding(true);
+    try {
+      const lines: LabelQueueItem[] = [];
+      for (const entry of list) {
+        const prod = await ensureCodes(entry.prod);
+        lines.push(...linesFor(prod, entry.qty, entry));
+      }
+      setQueue((prev) => {
+        const next = [...prev];
+        for (const l of lines) {
+          const i = next.findIndex((x) => x.id === l.id);
+          if (i >= 0) next[i] = { ...next[i], quantity: Math.min(MAX_PER_ITEM, next[i].quantity + (l.quantity || 1)) };
+          else next.push(l);
+        }
+        return next;
+      });
+    } catch (err: any) {
+      notifyError(err?.message || 'Could not add the item');
+    } finally {
+      setIsAdding(false);
+    }
+  };
+
+  // Add Product to Queue
+  const handleSelectProduct = (prod: Product) => {
+    void addProducts([{ prod }]);
+  };
+
+  // Auto-add product if SKU is provided in URL
+  useEffect(() => {
+    if (skuFromUrl && products.length > 0 && queue.length === 0) {
+      const match = products.find(
+        (p) =>
+          p.skuCode === skuFromUrl ||
+          p.barcode === skuFromUrl ||
+          (p.variants || []).some((v: any) => v.skuCode === skuFromUrl || v.barcode === skuFromUrl)
+      );
+      if (match) {
+        void addProducts([{ prod: match }]);
+      }
+    }
+  }, [skuFromUrl, products]);
+
+  const categoryOptions = useMemo(
+    () => Array.from(new Set(products.map((p) => p.category).filter(Boolean))).sort().map((c) => ({ value: c, label: c })),
+    [products]
+  );
+
+  // The most recent delivery: receipts sharing the latest invoice (or the same minute)
+  const lastDelivery = useMemo(() => {
+    const receipts = movements
+      .filter((m) => m.type === 'in' && !m.reversedAt && !m.reversalOf && !['Reversal', 'Sales Return / Customer Refund', 'Stock Count Adjustment'].includes(m.reason || ''))
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    const latest = receipts[0];
+    if (!latest) return [] as StockMovement[];
+    const minute = (d: string) => new Date(d).toISOString().slice(0, 16);
+    return receipts.filter((m) => (latest.referenceInvoice ? m.referenceInvoice === latest.referenceInvoice : minute(m.date) === minute(latest.date)));
+  }, [movements]);
+
+  // Items whose selling price changed since their labels were last printed
+  const priceChanged = useMemo(() => {
+    const printed = readPrinted();
+    return products.filter((p) => printed[p.id] !== undefined && Math.abs(printed[p.id] - Number(p.price || 0)) > 0.005);
+  }, [products, queue.length]);
+
   const updateQuantity = (id: string, qty: number) => {
-    setQueue((prev) => prev.map((item) => (item.id === id ? { ...item, quantity: Math.max(1, qty) } : item)));
+    setQueue((prev) => prev.map((item) => (item.id === id ? { ...item, quantity: Math.min(MAX_PER_ITEM, Math.max(1, qty)) } : item)));
   };
 
   const removeItem = (id: string) => {
@@ -420,16 +571,30 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
   }, [queue]);
 
   const handlePrint = () => {
+    const bad = queue.filter((i) => !i.sku || !isEncodable(i.sku));
+    if (bad.length > 0) {
+      notifyWarning(
+        `${bad.map((b) => `"${b.name}${b.variant ? ` (${b.variant})` : ''}"`).join(', ')}: the code has letters a barcode can't carry (use English letters and digits). Fix the SKU or remove the item.`
+      );
+      return;
+    }
+    try {
+      const printed = readPrinted();
+      for (const i of queue) {
+        const p = products.find((x) => x.id === i.productId);
+        if (p) printed[p.id] = Number(p.price || 0);
+      }
+      localStorage.setItem(PRINTED_PRICES_KEY, JSON.stringify(printed));
+    } catch {}
     const printArea = document.getElementById('barcode-sheet-print-area');
     if (!printArea) {
       window.print();
       return;
     }
 
-    const isThermal = layout.startsWith('thermal');
     const is80mm = layout === 'thermal_80mm';
-    const targetWidth = is80mm ? '65mm' : isThermal ? layoutConfig.widthMm : '100%';
-    const pageSize = is80mm ? 'auto' : isThermal ? `${layoutConfig.widthMm} ${layoutConfig.heightMm}` : 'A4 portrait';
+    const targetWidth = is80mm ? '65mm' : layoutConfig.widthMm;
+    const pageSize = is80mm ? 'auto' : `${layoutConfig.widthMm} ${layoutConfig.heightMm}`;
 
     const printHtml = `<!DOCTYPE html>
 <html>
@@ -459,8 +624,9 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
         overflow-x: hidden !important;
       }
       #print-canvas {
-        display: ${isThermal ? 'block' : 'grid'};
-        ${!isThermal ? `grid-template-columns: ${layoutConfig.gridColumns}; gap: 1.5mm; padding: 4mm;` : 'margin: 0; padding: 0;'}
+        display: block;
+        margin: 0;
+        padding: 0;
         width: ${targetWidth} !important;
         max-width: ${targetWidth} !important;
       }
@@ -470,20 +636,24 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
         height: ${layoutConfig.heightMm} !important;
         max-height: ${layoutConfig.heightMm} !important;
         box-sizing: border-box !important;
-        padding: 2px 6px !important;
-        margin: ${isThermal ? '0 0 2mm 0' : '0'} !important;
+        padding: 2px 4px !important;
+        margin: 0 !important;
         page-break-inside: avoid !important;
         break-inside: avoid !important;
-        page-break-after: ${isThermal ? 'always' : 'auto'} !important;
-        break-after: ${isThermal ? 'page' : 'auto'} !important;
+        page-break-after: always !important;
+        break-after: page !important;
         display: flex !important;
         flex-direction: column !important;
         align-items: center !important;
         justify-content: space-between !important;
         text-align: center !important;
         overflow: hidden !important;
-        border: ${isThermal ? 'none' : '1px dashed #CBD5E1'} !important;
+        border: none !important;
         background: #ffffff !important;
+      }
+      .print-sticker-card:last-child {
+        page-break-after: auto !important;
+        break-after: auto !important;
       }
       svg {
         display: block !important;
@@ -527,58 +697,19 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
     }
   };
 
-  // Dimensions based on layout
+  // Dimensions based on thermal roll layout
   const layoutConfig = useMemo(() => {
     switch (layout) {
-      case 'thermal_80mm':
-        return {
-          name: 'Thermal 80mm Roll (Bixolon / POS Receipt)',
-          gridColumns: '1fr',
-          widthMm: '65mm',
-          heightMm: '30mm',
-          barcodeHeight: 28,
-          fontSize: '10px',
-          priceSize: '12px',
-        };
-      case 'a4_40':
-        return {
-          name: 'A4 Sheet - 40 Labels (4x10)',
-          gridColumns: 'repeat(4, 1fr)',
-          widthMm: '48.5mm',
-          heightMm: '25.4mm',
-          barcodeHeight: 24,
-          fontSize: '9px',
-          priceSize: '10.5px',
-        };
-      case 'a4_24':
-        return {
-          name: 'A4 Sheet - 24 Labels (3x8)',
-          gridColumns: 'repeat(3, 1fr)',
-          widthMm: '70mm',
-          heightMm: '37mm',
-          barcodeHeight: 34,
-          fontSize: '11px',
-          priceSize: '13px',
-        };
-      case 'a4_65':
-        return {
-          name: 'A4 Sheet - 65 Labels (5x13)',
-          gridColumns: 'repeat(5, 1fr)',
-          widthMm: '38.1mm',
-          heightMm: '21.2mm',
-          barcodeHeight: 18,
-          fontSize: '7.5px',
-          priceSize: '8.5px',
-        };
       case 'thermal_50x25':
         return {
           name: 'Thermal Roll (50mm x 25mm)',
           gridColumns: '1fr',
           widthMm: '50mm',
           heightMm: '25mm',
-          barcodeHeight: 26,
-          fontSize: '9.5px',
+          barcodeHeight: 24,
+          fontSize: '9px',
           priceSize: '11px',
+          barWidth: 1.25,
         };
       case 'thermal_38x25':
         return {
@@ -589,6 +720,40 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
           barcodeHeight: 22,
           fontSize: '8px',
           priceSize: '9.5px',
+          barWidth: 1.05,
+        };
+      case 'thermal_40x30':
+        return {
+          name: 'Thermal Roll (40mm x 30mm)',
+          gridColumns: '1fr',
+          widthMm: '40mm',
+          heightMm: '30mm',
+          barcodeHeight: 26,
+          fontSize: '8.5px',
+          priceSize: '10.5px',
+          barWidth: 1.15,
+        };
+      case 'thermal_50x30':
+        return {
+          name: 'Thermal Roll (50mm x 30mm)',
+          gridColumns: '1fr',
+          widthMm: '50mm',
+          heightMm: '30mm',
+          barcodeHeight: 26,
+          fontSize: '9px',
+          priceSize: '11px',
+          barWidth: 1.25,
+        };
+      case 'thermal_80mm':
+        return {
+          name: 'Thermal 80mm Roll (POS Receipt Printer)',
+          gridColumns: '1fr',
+          widthMm: '65mm',
+          heightMm: '30mm',
+          barcodeHeight: 28,
+          fontSize: '10px',
+          priceSize: '12px',
+          barWidth: 1.35,
         };
     }
   }, [layout]);
@@ -605,7 +770,7 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
             <Subtitle1 className={styles.headerTitle}>Barcode Sticker & Label Generator</Subtitle1>
             <div>
               <Caption1 className={styles.headerSubtitle}>
-                Generate Code-39 / Code-128 sticker labels for A4 sticker sheets and thermal roll printers
+                Generate Code-128 barcode sticker labels for thermal roll printers (50x25mm, 38x25mm, 40x30mm, 50x30mm, 80mm)
               </Caption1>
             </div>
           </div>
@@ -640,6 +805,48 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
             />
           </div>
 
+          {/* Bulk add */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'flex-end' }}>
+              <div style={{ flex: 1 }}>
+                <CustomSelect
+                  label="Whole category"
+                  value={bulkCategory}
+                  onChange={setBulkCategory}
+                  options={[{ value: '', label: 'Choose a category…' }, ...categoryOptions]}
+                />
+              </div>
+              <Button
+                size="small"
+                disabled={!bulkCategory || isAdding}
+                onClick={() => void addProducts(products.filter((p) => p.category === bulkCategory).map((prod) => ({ prod })))}
+              >
+                Add
+              </Button>
+            </div>
+            <Button
+              size="small"
+              appearance="secondary"
+              disabled={lastDelivery.length === 0 || isAdding}
+              title="One label per unit received, with its batch and expiry"
+              onClick={() =>
+                void addProducts(
+                  lastDelivery
+                    .map((m) => ({ m, prod: products.find((p) => p.id === m.productId) }))
+                    .filter((x) => !!x.prod)
+                    .map(({ m, prod }) => ({ prod: prod!, qty: Math.max(1, Math.floor(Number(m.quantity) || 1)), batch: m.batchNumber, expiry: m.expiryDate }))
+                )
+              }
+            >
+              Add last delivery{lastDelivery.length ? ` (${lastDelivery.length} item${lastDelivery.length === 1 ? '' : 's'}${lastDelivery[0]?.referenceInvoice ? `, inv ${lastDelivery[0].referenceInvoice}` : ''})` : ''}
+            </Button>
+            {priceChanged.length > 0 && (
+              <Button size="small" appearance="primary" disabled={isAdding} onClick={() => void addProducts(priceChanged.map((prod) => ({ prod })))}>
+                Price changed since last print ({priceChanged.length})
+              </Button>
+            )}
+          </div>
+
           {/* Queue List */}
           <div>
             <div className={styles.queueHeader}>
@@ -664,8 +871,15 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
                         {item.name}
                       </div>
                       <div className={styles.queueItemMeta}>
-                        {item.sku} • {formatPKR(item.price)}
+                        {item.variant ? `${item.variant} • ` : ''}
+                        {item.sku || 'no code'} • {formatPKR(item.price)}
+                        {item.stock !== null && item.stock !== undefined ? ` • ${item.stock} in stock` : ''}
                       </div>
+                      {(!item.sku || !isEncodable(item.sku)) && (
+                        <div style={{ fontSize: 11, color: tokens.colorPaletteRedForeground1 }}>
+                          Code can't be printed as a barcode (English letters / digits only)
+                        </div>
+                      )}
                     </div>
 
                     <div className={styles.queueItemActions}>
@@ -675,7 +889,13 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
                         value={item.quantity}
                         onChange={(e) => updateQuantity(item.id, parseInt(e.target.value) || 1)}
                         className={styles.qtyInput}
+                        aria-label={`Labels for ${item.name}`}
                       />
+                      {item.stock && item.stock > 0 && item.quantity !== Math.min(MAX_PER_ITEM, item.stock) ? (
+                        <Button size="small" appearance="subtle" title="One label per unit in stock" onClick={() => updateQuantity(item.id, item.stock || 1)}>
+                          = stock
+                        </Button>
+                      ) : null}
                       <button
                         type="button"
                         onClick={() => removeItem(item.id)}
@@ -690,20 +910,19 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
             )}
           </div>
 
-          {/* Section 2: Sheet Layout */}
+          {/* Section 2: Thermal Roll Size */}
           <div>
-            <div className={styles.sectionTitle}>2. Sticker Sheet Layout</div>
+            <div className={styles.sectionTitle}>2. Thermal Label Roll Size</div>
             <select
               value={layout}
               onChange={(e) => setLayout(e.target.value as SheetLayout)}
               className={styles.layoutSelect}
             >
-              <option value="thermal_80mm">Thermal 80mm Roll (Bixolon / POS Receipt Printer)</option>
-              <option value="thermal_50x25">Thermal Label Roll - 50mm x 25mm (Barcode Gun)</option>
-              <option value="thermal_38x25">Thermal Label Roll - 38mm x 25mm (Jewelry / Small Box)</option>
-              <option value="a4_40">A4 Sticker Sheet - 40 Labels (4 x 10)</option>
-              <option value="a4_24">A4 Sticker Sheet - 24 Labels (3 x 8)</option>
-              <option value="a4_65">A4 Sticker Sheet - 65 Labels (5 x 13)</option>
+              <option value="thermal_50x25">Thermal Roll - 50mm x 25mm (Standard Retail / Pharmacy)</option>
+              <option value="thermal_38x25">Thermal Roll - 38mm x 25mm (Small Item / Jewelry / Vial)</option>
+              <option value="thermal_40x30">Thermal Roll - 40mm x 30mm (Medium Box / Bottle)</option>
+              <option value="thermal_50x30">Thermal Roll - 50mm x 30mm (Extended Batch & Expiry)</option>
+              <option value="thermal_80mm">Thermal 80mm Roll (POS Receipt Printer)</option>
             </select>
           </div>
 
@@ -736,6 +955,11 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
                 onChange={(_, d) => setShowPrice(!!d.checked)}
                 label="Show Selling Price (PKR)"
               />
+              <Checkbox
+                checked={showBatch}
+                onChange={(_, d) => setShowBatch(!!d.checked)}
+                label="Show Batch & Expiry (medicines)"
+              />
             </div>
           </div>
         </div>
@@ -744,7 +968,7 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
         <div className={styles.previewCard}>
           <div className={`no-print ${styles.previewHeader}`}>
             <div className={styles.previewTitle}>
-              Live Sheet Preview ({layoutConfig.name})
+              Live Roll Preview ({layoutConfig.name})
             </div>
             <div className={styles.previewCount}>
               Total Stickers: <strong>{allStickers.length}</strong>
@@ -760,11 +984,9 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
                 ? 'thermal-50x25-sheet'
                 : layout === 'thermal_38x25'
                 ? 'thermal-38x25-sheet'
-                : layout === 'a4_40'
-                ? 'a4-sheet-40'
-                : layout === 'a4_24'
-                ? 'a4-sheet-24'
-                : 'a4-sheet-65';
+                : layout === 'thermal_40x30'
+                ? 'thermal-40x30-sheet'
+                : 'thermal-50x30-sheet';
 
             const cardHeightClass =
               layout === 'thermal_80mm'
@@ -773,11 +995,9 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
                 ? 'card-h-thermal-50x25'
                 : layout === 'thermal_38x25'
                 ? 'card-h-thermal-38x25'
-                : layout === 'a4_40'
-                ? 'card-h-a4-40'
-                : layout === 'a4_24'
-                ? 'card-h-a4-24'
-                : 'card-h-a4-65';
+                : layout === 'thermal_40x30'
+                ? 'card-h-thermal-40x30'
+                : 'card-h-thermal-50x30';
 
             const priceClass =
               layout === 'thermal_80mm'
@@ -786,11 +1006,9 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
                 ? 'price-thermal-50x25'
                 : layout === 'thermal_38x25'
                 ? 'price-thermal-38x25'
-                : layout === 'a4_40'
-                ? 'price-a4-40'
-                : layout === 'a4_24'
-                ? 'price-a4-24'
-                : 'price-a4-65';
+                : layout === 'thermal_40x30'
+                ? 'price-thermal-40x30'
+                : 'price-thermal-50x30';
 
             return (
               <div
@@ -809,7 +1027,7 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
                   </div>
                 ) : (
                   allStickers.map((sticker, idx) => {
-                    const barWidth = layout === 'thermal_80mm' ? 1.35 : layout === 'a4_65' ? 1.0 : layout === 'thermal_38x25' ? 1.1 : layout === 'a4_40' ? 1.15 : 1.3;
+                    const barWidth = layoutConfig.barWidth;
 
                     return (
                       <div
@@ -841,6 +1059,14 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
                           />
                         </div>
 
+                        {showBatch && (sticker.batch || sticker.expiry) && (
+                          <div style={{ fontSize: 8.5, lineHeight: 1.1, textAlign: 'center' }}>
+                            {sticker.batch ? `B: ${sticker.batch}` : ''}
+                            {sticker.batch && sticker.expiry ? ' · ' : ''}
+                            {sticker.expiry ? `Exp: ${new Date(sticker.expiry).toLocaleDateString('en-GB', { month: '2-digit', year: '2-digit' })}` : ''}
+                          </div>
+                        )}
+
                         {/* SKU & Price Bottom Row */}
                         <div className={`${styles.stickerBottomRow} ${showSkuText && showPrice ? 'justify-between' : 'justify-center'}`}>
                           {showSkuText && (
@@ -868,7 +1094,7 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
       <style>{`
         @media print {
           @page {
-            size: ${layout === 'thermal_80mm' ? 'auto' : layout.startsWith('thermal') ? `${layoutConfig.widthMm} ${layoutConfig.heightMm}` : 'A4 portrait'};
+            size: ${layout === 'thermal_80mm' ? 'auto' : `${layoutConfig.widthMm} ${layoutConfig.heightMm}`};
             margin: 0mm !important;
           }
           html, body {
@@ -890,24 +1116,31 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
             position: absolute;
             left: 0;
             top: 0;
-            width: ${layout === 'thermal_80mm' ? '65mm' : layout.startsWith('thermal') ? layoutConfig.widthMm : '100%'} !important;
-            max-width: ${layout === 'thermal_80mm' ? '65mm' : layout.startsWith('thermal') ? layoutConfig.widthMm : '100%'} !important;
+            width: ${layout === 'thermal_80mm' ? '65mm' : layoutConfig.widthMm} !important;
+            max-width: ${layout === 'thermal_80mm' ? '65mm' : layoutConfig.widthMm} !important;
             height: auto !important;
             border: none !important;
             padding: 0 !important;
             margin: 0 !important;
-            gap: 1mm !important;
+            gap: 0 !important;
           }
           .print-sticker-card {
-            width: ${layout === 'thermal_80mm' ? '65mm' : layout.startsWith('thermal') ? layoutConfig.widthMm : '100%'} !important;
-            max-width: ${layout === 'thermal_80mm' ? '65mm' : layout.startsWith('thermal') ? layoutConfig.widthMm : '100%'} !important;
+            width: ${layout === 'thermal_80mm' ? '65mm' : layoutConfig.widthMm} !important;
+            max-width: ${layout === 'thermal_80mm' ? '65mm' : layoutConfig.widthMm} !important;
+            height: ${layoutConfig.heightMm} !important;
+            max-height: ${layoutConfig.heightMm} !important;
             box-sizing: border-box !important;
-            padding: 2px 6px !important;
-            margin: ${layout.startsWith('thermal') ? '0 0 2mm 0' : '0'} !important;
+            padding: 2px 4px !important;
+            margin: 0 !important;
+            border: none !important;
             page-break-inside: avoid !important;
             break-inside: avoid !important;
-            page-break-after: ${layout.startsWith('thermal') ? 'always' : 'auto'} !important;
-            break-after: ${layout.startsWith('thermal') ? 'page' : 'auto'} !important;
+            page-break-after: always !important;
+            break-after: page !important;
+          }
+          .print-sticker-card:last-child {
+            page-break-after: auto !important;
+            break-after: auto !important;
           }
           .print-sticker-card svg {
             max-width: 95% !important;

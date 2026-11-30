@@ -4,6 +4,7 @@ import { createServer, Server as HttpServer } from 'node:http';
 import { networkInterfaces } from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { registerRoutes } from './routes';
+import { activityLogMiddleware, registerActivityLogRoutes } from './activityLog';
 import { getImagesRoot } from '../backup/images-paths';
 
 export interface BackendServer {
@@ -53,6 +54,9 @@ export async function startBackendServer(port = 0, isLan = false): Promise<Backe
 
   app.use('/images', express.static(getImagesRoot()));
 
+  // Who did what: every change through the API is logged once it has been answered
+  app.use(activityLogMiddleware());
+  registerActivityLogRoutes(app);
   registerRoutes(app);
 
   const actualPort = await listen(httpServer, port, host);

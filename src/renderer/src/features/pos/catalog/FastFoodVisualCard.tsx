@@ -3,6 +3,7 @@ import { getTokens } from '@/features/pos/posTokens';
 import React from 'react';
 import { decodeProductVariants } from '@/lib/variants';
 import { Add16Filled, Delete16Regular, Options16Regular, Scales16Regular, Subtract16Filled } from '@fluentui/react-icons';
+import { lowStockLimit } from '@/lib/stockStatus';
 
 export interface FastFoodVisualCardProps {
   product: Product;
@@ -20,6 +21,8 @@ export interface FastFoodVisualCardProps {
   setWeighingProduct: (p: Product) => void;
   setWeightAmount: (n: number) => void;
   setVariantPickerProduct: (p: Product) => void;
+  setDualUnitProduct?: (p: Product) => void;
+  getUnitConversion?: (p?: Product | null) => any;
 }
 
 /* Muted per-category swatches: [light bg, light ink, dark bg, dark ink]. */
@@ -74,6 +77,8 @@ export const FastFoodVisualCard = React.memo(
     setWeighingProduct,
     setWeightAmount,
     setVariantPickerProduct,
+    setDualUnitProduct,
+    getUnitConversion,
   }: FastFoodVisualCardProps) {
     const product = React.useMemo(() => decodeProductVariants(rawProduct), [rawProduct]);
     const variants = product.variants || [];
@@ -83,7 +88,7 @@ export const FastFoodVisualCard = React.memo(
     const stock = product.openingStock;
     const hasStock = stock !== null && stock !== undefined;
     const isOut = !isFood && hasStock && (stock as number) <= 0;
-    const isLowStock = !isFood && !isOut && hasStock && (stock as number) <= (product.minThreshold ?? 10);
+    const isLowStock = !isFood && !isOut && hasStock && (stock as number) <= lowStockLimit(product);
 
     // inCartMap[id] already totals every variant line of this product.
     const inCartQty = inCartMap[product.id] ?? 0;
@@ -108,11 +113,17 @@ export const FastFoodVisualCard = React.memo(
         setWeighingProduct(product);
         setWeightAmount(1.0);
         playBeep();
-      } else if (hasVariants) {
-        setVariantPickerProduct(product);
-        playBeep();
       } else {
-        addToCart(product, 1); // addToCart plays its own beep
+        const conv = getUnitConversion ? getUnitConversion(product) : null;
+        if (conv && setDualUnitProduct) {
+          setDualUnitProduct(product);
+          playBeep();
+        } else if (hasVariants) {
+          setVariantPickerProduct(product);
+          playBeep();
+        } else {
+          addToCart(product, 1); // addToCart plays its own beep
+        }
       }
     };
 
@@ -340,6 +351,12 @@ export const FastFoodVisualCard = React.memo(
               overflow: 'hidden',
             }}
           >
+            {product.genericName && (
+              <span style={{ color: '#0284C7', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {product.genericName}
+              </span>
+            )}
+            {product.genericName && (code || stockText) && <span aria-hidden>·</span>}
             {code && (
               <span style={{ fontFamily: 'Consolas, "Cascadia Mono", monospace', overflow: 'hidden', textOverflow: 'ellipsis' }}>{code}</span>
             )}

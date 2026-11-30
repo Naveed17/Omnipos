@@ -1,4 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { vendorStorage } from './vendorStorage';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   makeStyles,
@@ -11,9 +13,24 @@ import {
   ArrowCircleUp20Regular,
   Add20Regular,
   Receipt20Regular,
+  ClipboardCheckmark20Regular,
+  Food20Regular,
+  AlertUrgent20Regular,
+  Cart20Regular,
+  BoxMultipleArrowRight20Regular,
+  LockClosed20Regular,
 } from '@fluentui/react-icons';
-import { PurchaseBillModal } from './PurchaseBillModal';
+import { openGrnModal } from './PurchaseBillModal';
+import { StockCountDialog } from './StockCountDialog';
+import { RecipeDialog } from './RecipeDialog';
+import { StockAlertLimitsDialog } from './StockAlertLimitsDialog';
+import { SaleEntryDialog } from './SaleEntryDialog';
+import { BulkStockOutDialog, BulkStockOutPreset } from './BulkStockOutDialog';
+import { loadLowStockDefault } from '@/lib/stockStatus';
+import { useLicense } from '@/features/auth/LicenseModulesContext';
+import { useAuth } from '@/features/auth/AuthContext';
 import { PageHeader } from '@/components/win11';
+import { useStockLock } from './StockLockContext';
 
 const useStyles = makeStyles({
   layoutContainer: {
@@ -111,11 +128,11 @@ const useStyles = makeStyles({
 const pageMeta: Record<string, { title: string; subtitle: string }> = {
   '/inventory': {
     title: 'Inventory',
-    subtitle: 'Stock value, reorder alerts and categories',
+    subtitle: 'Reorder, expiring stock, losses, purchases and what is owed to suppliers',
   },
   '/inventory/dashboard': {
     title: 'Inventory',
-    subtitle: 'Stock value, reorder alerts and categories',
+    subtitle: 'Reorder, expiring stock, losses, purchases and what is owed to suppliers',
   },
   '/inventory/stock-in': {
     title: 'Stock in',
@@ -143,7 +160,47 @@ export function InventoryLayout(): React.JSX.Element {
   const isStockInPage = location.pathname === '/inventory/stock-in';
   const isStockOutPage = location.pathname === '/inventory/stock-out';
   const meta = pageMeta[location.pathname] || pageMeta['/inventory/dashboard'];
-  const [isPurchaseBillOpen, setIsPurchaseBillOpen] = useState(false);
+  const [isStockCountOpen, setIsStockCountOpen] = useState(false);
+  const [isRecipeOpen, setIsRecipeOpen] = useState(false);
+  const [isAlertLimitsOpen, setIsAlertLimitsOpen] = useState(false);
+  const [isSaleEntryOpen, setIsSaleEntryOpen] = useState(false);
+  const [isBulkOutOpen, setIsBulkOutOpen] = useState(false);
+  const [bulkPreset, setBulkPreset] = useState<BulkStockOutPreset | null>(null);
+  // e.g. "Write off expired" on the Inventory Dashboard
+  useEffect(() => {
+    const preset = (location.state as any)?.bulkPreset as BulkStockOutPreset | undefined;
+    if (!preset) return;
+    setBulkPreset(preset);
+    setIsBulkOutOpen(true);
+    navigate(location.pathname, { replace: true, state: null });
+  }, [location.state]);
+  const { can } = useLicense();
+  const hasFastFood = can('fastfood');
+  // Stock counts and recipes change stock levels directly: "Stock Corrections" permission only
+  const { hasPermission } = useAuth();
+  const canAdjust = hasPermission('stock_adjust');
+  // Stock In / Stock Out PIN lock: stock-out dialogs wait for the PIN like the screen does
+  const { locked: stockLocked, config: stockLock, lockNow } = useStockLock();
+  const queryClient = useQueryClient();
+  // Bumped after vendors / ledger / bills are refreshed from the database so the
+  // current screen re-reads the synchronous vendor cache.
+  const [vendorDataVersion, setVendorDataVersion] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    // Store-wide low-stock alert default lives in the backend settings
+    loadLowStockDefault().then(() => {
+      if (!cancelled) queryClient.invalidateQueries({ queryKey: ['inventory-dashboard'] });
+    });
+    vendorStorage.syncWithServer().then((refreshed) => {
+      if (cancelled || !refreshed) return;
+      setVendorDataVersion((v) => v + 1);
+      queryClient.invalidateQueries({ queryKey: ['inventory-dashboard'] });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [queryClient]);
 
   return (
     <div className={styles.layoutContainer}>
@@ -154,9 +211,37 @@ export function InventoryLayout(): React.JSX.Element {
           subtitle={meta.subtitle}
           actions={
             <>
-              <Button appearance="secondary" icon={<Receipt20Regular />} onClick={() => setIsPurchaseBillOpen(true)}>
-                Purchase bill
+              {stockLock.enabled && !stockLocked && (
+                <Button appearance="subtle" icon={<LockClosed20Regular />} onClick={lockNow} title="Lock Stock In and Stock Out now">
+                  Lock now
+                </Button>
+              )}
+              <Button appearance="secondary" icon={<Receipt20Regular />} onClick={() => openGrnModal()} title="Receive delivery (GRN) (F8)">
+                Receive delivery (GRN) (F8)
               </Button>
+              {isStockOutPage && (
+                <>
+                  <Button appearance="secondary" icon={<Cart20Regular />} onClick={() => setIsSaleEntryOpen(true)} disabled={stockLocked}>
+                    Sale entry
+                  </Button>
+                  <Button appearance="secondary" icon={<BoxMultipleArrowRight20Regular />} onClick={() => setIsBulkOutOpen(true)} disabled={stockLocked}>
+                    Bulk stock out
+                  </Button>
+                </>
+              )}
+              <Button appearance="secondary" icon={<AlertUrgent20Regular />} onClick={() => setIsAlertLimitsOpen(true)}>
+                Alert limits
+              </Button>
+              {canAdjust && (
+                <Button appearance="secondary" icon={<ClipboardCheckmark20Regular />} onClick={() => setIsStockCountOpen(true)}>
+                  Stock count
+                </Button>
+              )}
+              {hasFastFood && canAdjust && (
+                <Button appearance="secondary" icon={<Food20Regular />} onClick={() => setIsRecipeOpen(true)}>
+                  Recipes
+                </Button>
+              )}
               {!isStockOutPage && (
                 <Button appearance="secondary" icon={<ArrowCircleUp20Regular />} onClick={() => navigate('/inventory/stock-out')}>
                   Stock out
@@ -174,14 +259,28 @@ export function InventoryLayout(): React.JSX.Element {
 
       {/* ── Main Dynamic Content Area ── */}
       <div className={styles.contentArea}>
-        <Outlet />
+        <Outlet key={vendorDataVersion} />
       </div>
 
-      {/* ── Global Purchase Bill Modal ── */}
-      <PurchaseBillModal
-        isOpen={isPurchaseBillOpen}
-        onClose={() => setIsPurchaseBillOpen(false)}
+      {/* ── Sale entry (no POS terminal) & bulk stock out ── */}
+      <SaleEntryDialog isOpen={isSaleEntryOpen && !stockLocked} onClose={() => setIsSaleEntryOpen(false)} />
+      <BulkStockOutDialog
+        isOpen={isBulkOutOpen && !stockLocked}
+        preset={bulkPreset}
+        onClose={() => {
+          setIsBulkOutOpen(false);
+          setBulkPreset(null);
+        }}
       />
+
+      {/* ── Low stock alert limits ── */}
+      <StockAlertLimitsDialog isOpen={isAlertLimitsOpen} onClose={() => setIsAlertLimitsOpen(false)} />
+
+      {/* ── Recipes / ingredient deduction ── */}
+      <RecipeDialog isOpen={isRecipeOpen} onClose={() => setIsRecipeOpen(false)} />
+
+      {/* ── Physical Stock Count ── */}
+      <StockCountDialog isOpen={isStockCountOpen} onClose={() => setIsStockCountOpen(false)} />
     </div>
   );
 }

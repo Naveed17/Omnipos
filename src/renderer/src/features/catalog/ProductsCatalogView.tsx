@@ -34,6 +34,7 @@ import {
   BuildingRetail24Regular,
   Tag20Regular,
   ArrowUpload20Regular,
+  ArrowDownload20Regular,
   Dismiss16Regular,
   Image20Regular,
   Grid20Regular,
@@ -53,9 +54,25 @@ import { uid, formatPKR } from '@/lib/utils';
 import { TablePageSkeleton } from '@/components/skeletons/PageSkeletons';
 import { useLicense } from '@/features/auth/LicenseModulesContext';
 import { CustomInput, CustomSelect } from '@/components/ui';
-import { CATEGORY_PROFILES, detectCategoryProfile, ALL_PROFILE_OPTIONS, getFilteredProfileOptions } from '@/lib/categoryProfiles';
+import { CATEGORY_PROFILES, detectCategoryProfile, ALL_PROFILE_OPTIONS, getFilteredProfileOptions, resolveStoreModules } from '@/lib/categoryProfiles';
 import { UNIT_OPTIONS } from '@/lib/units';
 import { useAppToast, useConfirmDialog } from '@/context/AppNotificationContext';
+import { getStockStatus, lowStockLimit } from '@/lib/stockStatus';
+import { belowCostWarning, marginPercent } from '@/lib/pricing';
+import { useAuth } from '@/features/auth/AuthContext';
+import { Pager, usePaged } from '@/components/common/Pager';
+import { CatalogImportExportModal } from './CatalogImportExportModal';
+
+/* ── Initials Monogram Helper ────────────────────────────────────────── */
+function initials(name: string): string {
+  const words = name
+    .replace(/\(.*?\)/g, ' ')
+    .split(/[^A-Za-z0-9؀-ۿ]+/)
+    .filter((w) => /^[A-Za-z؀-ۿ]/.test(w));
+  if (words.length === 0) return '?';
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return (words[0][0] + words[1][0]).toUpperCase();
+}
 
 /* ── Zod Schemas ───────────────────────────────────────────────────── */
 const productSchema = z.object({
@@ -135,8 +152,18 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
   }, [refreshModules]);
   const hasFastFood = can('fastfood');
   const hasOmnimart = can('omnimart');
+  const storeMod = React.useMemo(
+    () => resolveStoreModules(hasFastFood, hasOmnimart, businessProfiles),
+    [hasFastFood, hasOmnimart, businessProfiles],
+  );
+  // Retail department name for this store (e.g. "Pharmacy"), same as the sidebar
+  const retailName = storeMod.shortRetailLabel;
+  const retailPosLabel = retailName === 'Mart' ? 'Mart Counter' : `${retailName} POS`;
   const { notifySuccess, notifyError } = useAppToast();
   const confirmModal = useConfirmDialog();
+  // Changing an existing item's average cost is a stock correction
+  const { hasPermission } = useAuth();
+  const canChangeCost = hasPermission('stock_adjust');
 
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
@@ -151,7 +178,7 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
     resolver: zodResolver(productSchema) as any,
     defaultValues: {
       name: '',
-      module: 'fastfood',
+      module: storeMod.defaultModule,
       category: 'General',
       price: undefined,
       costPrice: undefined,
@@ -168,11 +195,12 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
     resolver: zodResolver(categorySchema) as any,
     defaultValues: {
       name: '',
-      module: hasFastFood ? 'fastfood' : 'minimart',
-      profile: hasFastFood ? 'food' : 'standard',
+      module: storeMod.defaultModule,
+      profile: storeMod.defaultModule === 'fastfood' ? 'food' : (getFilteredProfileOptions('minimart', businessProfiles)[0]?.value || 'standard'),
     },
   });
   const [isCatCustomName, setIsCatCustomName] = useState(false);
+  const [importExportMode, setImportExportMode] = useState<'export' | 'import' | null>(null);
 
   // Watch selected module in product dialog to filter category choices & live preview
   const watchedModule = productForm.watch('module');
@@ -243,15 +271,15 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
 
   const handleDeleteProduct = async (product: Product) => {
     const ok = await confirmModal({
-      title: 'Delete Product',
-      message: `Are you sure you want to delete "${product.name}"? This action cannot be undone and will permanently remove this item from the catalog.`,
-      confirmLabel: 'Delete Product',
+      title: 'Remove product',
+      message: `Remove "${product.name}"? An item with sales or stock history is archived (hidden from lists and the POS, its history kept); an item with none is deleted. Items still in stock must be written off first.`,
+      confirmLabel: 'Remove',
       intent: 'danger',
     });
     if (ok) {
       try {
-        await deleteProductMutation.mutateAsync(product.id);
-        notifySuccess(`Product "${product.name}" deleted successfully.`);
+        const result = await deleteProductMutation.mutateAsync(product.id);
+        notifySuccess(result?.archived ? `"${product.name}" archived. Its sales and stock history are kept.` : `"${product.name}" deleted.`);
       } catch (err: any) {
         notifyError(err?.message || 'Failed to delete product');
       }
@@ -281,50 +309,41 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
   });
 
   const handleOpenAddProduct = () => {
-    setEditingProduct(null);
-    setImagePreview(null);
-    const defaultMod = activeTab === 'minimart' ? 'minimart' : 'fastfood';
-    const firstCat = categories.find((c) => c.module === defaultMod)?.name || 'General';
-    productForm.reset({
-      name: '',
-      nameUrdu: '',
-      module: defaultMod,
-      category: firstCat,
-      price: undefined,
-      costPrice: undefined,
-      unit: defaultMod === 'minimart' ? 'PCS' : 'PCS',
-      skuCode: `SKU-${Math.floor(10000000 + Math.random() * 90000000)}`,
-      rackLocation: '',
-      openingStock: 0,
-      imageUrl: '',
-      description: '',
-    });
-    setIsProductDialogOpen(true);
+    const defaultMod: ModuleKey =
+      activeTab === 'minimart' && storeMod.allowMinimart
+        ? 'minimart'
+        : activeTab === 'fastfood' && storeMod.allowFastFood
+          ? 'fastfood'
+          : storeMod.defaultModule;
+    navigate(`/catalog/new?module=${defaultMod}`);
   };
 
   const handleOpenEditProduct = (prod: Product) => {
-    setEditingProduct(prod);
-    setImagePreview(prod.imageBase64 || prod.imageUrl || null);
-    productForm.reset({
-      name: prod.name,
-      nameUrdu: prod.nameUrdu || '',
-      module: prod.module,
-      category: prod.category,
-      price: prod.price,
-      costPrice: prod.costPrice,
-      unit: prod.unit || 'PCS',
-      skuCode: prod.skuCode || '',
-      rackLocation: prod.rackLocation || '',
-      openingStock: prod.openingStock ?? 0,
-      imageUrl: prod.imageUrl || '',
-      description: prod.description || '',
+    navigate(`/catalog/edit/${prod.id}`, {
+      state: { from: location.pathname + location.search }
     });
-    setIsProductDialogOpen(true);
   };
 
-  const onProductSubmit = (data: ProductFormData) => {
+  const onProductSubmit = async (data: ProductFormData) => {
+    const warning = belowCostWarning(data.name, data.price, data.costPrice);
+    if (warning) {
+      const ok = await confirmModal({ title: 'Selling below cost', message: `${warning}\n\nSave anyway?`, confirmLabel: 'Save anyway', intent: 'danger' });
+      if (!ok) return;
+    }
+    const costChanged = !!editingProduct && Math.abs(Number(data.costPrice || 0) - Number(editingProduct.costPrice || 0)) > 0.005;
+    if (costChanged) {
+      const ok = await confirmModal({
+        title: 'Change the average cost?',
+        message: `The average cost of "${data.name}" changes from PKR ${Number(editingProduct!.costPrice || 0).toLocaleString()} to PKR ${Number(data.costPrice || 0).toLocaleString()}. This changes the value of the stock on hand and future profit figures. Normally the cost comes from purchases (Stock In).`,
+        confirmLabel: 'Change cost',
+      });
+      if (!ok) return;
+    }
     const isBase64 = imagePreview && imagePreview.startsWith('data:');
     const prod: Product = {
+      // Fields this dialog doesn't show (barcode, units, batch, recipe…) are kept
+      ...(editingProduct || {}),
+      ...(costChanged ? { costOverride: true } : {}),
       id: editingProduct ? editingProduct.id : uid('prod_'),
       name: data.name.trim(),
       nameUrdu: data.nameUrdu?.trim() || undefined,
@@ -335,7 +354,9 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
       unit: data.unit || 'PCS',
       skuCode: data.skuCode?.trim() || `SKU-${Math.floor(10000000 + Math.random() * 90000000)}`,
       rackLocation: data.rackLocation?.trim() || undefined,
-      openingStock: data.openingStock,
+      // An existing item's stock is changed only through stock entries; a new item's opening
+      // stock becomes an "Opening Stock" ledger entry on the backend
+      openingStock: editingProduct ? editingProduct.openingStock : data.openingStock,
       imageUrl: data.imageUrl?.trim() || (isBase64 ? imagePreview : undefined),
       imageBase64: isBase64 ? imagePreview : (editingProduct?.imageBase64 || undefined),
       description: data.description?.trim() || undefined,
@@ -415,6 +436,7 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
       const q = searchTerm.toLowerCase().trim();
       return (
         p.name.toLowerCase().includes(q) ||
+        (p.genericName && p.genericName.toLowerCase().includes(q)) ||
         (p.skuCode && p.skuCode.toLowerCase().includes(q)) ||
         p.category.toLowerCase().includes(q) ||
         (p.variants &&
@@ -428,23 +450,36 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
     return true;
   });
 
+  const {
+    pageItems: pagedProducts,
+    page,
+    setPage,
+    pageCount,
+    total,
+    from,
+    to,
+    pageSize,
+    setPageSize,
+  } = usePaged(filteredProducts, 25, `${searchTerm}|${selectedCategory}|${activeTab}`);
+
   if (isLoadingProducts && products.length === 0) {
     return <TablePageSkeleton title="Products & Menu Catalog" hasMetrics={false} />;
   }
 
   // Dashboard KPI metrics calculations
   const activeProducts = products.filter((p) =>
-    p.module === 'fastfood' ? hasFastFood : hasOmnimart,
+    p.module === 'fastfood' ? storeMod.allowFastFood : storeMod.allowMinimart,
   );
   const fastFoodProducts = activeProducts.filter((p) => p.module === 'fastfood');
   const omnimartProducts = activeProducts.filter((p) => p.module === 'minimart');
   const activeCategories = categories.filter((c) =>
-    c.module === 'fastfood' ? hasFastFood : hasOmnimart,
+    c.module === 'fastfood' ? storeMod.allowFastFood : storeMod.allowMinimart,
   );
   const totalRetailValue = activeProducts.reduce((acc, p) => acc + (p.price * (p.openingStock || 0)), 0);
   const totalCostValue = activeProducts.reduce((acc, p) => acc + ((p.costPrice || (p.price * 0.7)) * (p.openingStock || 0)), 0);
-  const outOfStockProducts = activeProducts.filter((p) => (p.openingStock || 0) <= 0);
-  const lowStockProducts = activeProducts.filter((p) => (p.openingStock || 0) > 0 && (p.openingStock || 0) <= (p.minThreshold || 10));
+  // Made-to-order items (no stock tracking) are neither low nor out
+  const outOfStockProducts = activeProducts.filter((p) => getStockStatus(p) === 'out');
+  const lowStockProducts = activeProducts.filter((p) => getStockStatus(p) === 'low');
   const fastFoodAvgPrice = fastFoodProducts.length > 0
     ? Math.round(fastFoodProducts.reduce((sum, p) => sum + p.price, 0) / fastFoodProducts.length)
     : 0;
@@ -453,12 +488,14 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
     <div className={styles.container}>
       {/* ── Page Header (Windows 11) ───────────────────────────── */}
       <PageHeader
-        title={activeTab === 'fastfood' ? 'Fast food menu' : activeTab === 'minimart' ? 'Omnimart catalog' : 'Catalog'}
+        title={activeTab === 'fastfood' ? 'Fast food menu' : activeTab === 'minimart' ? `${retailName} items` : 'Catalog'}
         subtitle={
           activeTab === 'fastfood'
             ? 'Burgers, pizzas, snacks and kitchen prep items'
             : activeTab === 'minimart'
-            ? 'Retail groceries, SKU barcodes, rack locations and loose scale items'
+            ? retailName === 'Mart'
+              ? 'Retail groceries, SKU barcodes, rack locations and loose scale items'
+              : `Products sold at the ${retailPosLabel}: barcodes, prices, stock and expiry`
             : 'Products, departments and stock value at a glance'
         }
         actions={
@@ -468,6 +505,22 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
                 Categories
               </Button>
             )}
+            <Button
+              appearance="secondary"
+              icon={<ArrowDownload20Regular />}
+              onClick={() => setImportExportMode('export')}
+              title="Download products as JSON or Excel CSV"
+            >
+              Export
+            </Button>
+            <Button
+              appearance="secondary"
+              icon={<ArrowUpload20Regular />}
+              onClick={() => setImportExportMode('import')}
+              title="Upload products from JSON or Excel CSV"
+            >
+              Import
+            </Button>
             {/* One accent (primary) command per page */}
             <Button
               appearance="primary"
@@ -499,13 +552,13 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
               unit="SKUs"
               icon={<Box20Regular />}
               footer={
-                hasFastFood && hasOmnimart ? (
+                storeMod.hasMultipleModules ? (
                   <>
                     <span>{fastFoodProducts.length} fast food</span>
                     <span aria-hidden>·</span>
-                    <span>{omnimartProducts.length} Omnimart</span>
+                    <span>{omnimartProducts.length} {storeMod.shortRetailLabel}</span>
                   </>
-                ) : hasFastFood ? (
+                ) : storeMod.allowFastFood ? (
                   <span>{fastFoodProducts.length} fast food items</span>
                 ) : (
                   <span>{omnimartProducts.length} retail items</span>
@@ -537,10 +590,10 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
           </div>
 
           {/* 2. Department Division Command Hubs */}
-          {(hasFastFood || hasOmnimart) && (
-            <div className={mergeClasses(styles.divisionGrid, (hasFastFood && hasOmnimart) ? styles.divisionGrid2 : styles.divisionGrid1)}>
+          {(storeMod.allowFastFood || storeMod.allowMinimart) && (
+            <div className={mergeClasses(styles.divisionGrid, storeMod.hasMultipleModules ? styles.divisionGrid2 : styles.divisionGrid1)}>
               {/* Fast Food Hub Card */}
-              {hasFastFood && (
+              {storeMod.allowFastFood && (
                 <div className={styles.divisionHeroCard}>
                   <div className={styles.divisionHeroTop}>
                     <div className={styles.divisionHeroTitleWrap}>
@@ -590,8 +643,8 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
                 </div>
               )}
 
-              {/* Omnimart Supermarket Hub Card */}
-              {hasOmnimart && (
+              {/* Omnimart / Retail Hub Card */}
+              {storeMod.allowMinimart && (
                 <div className={styles.divisionHeroCard}>
                   <div className={styles.divisionHeroTop}>
                     <div className={styles.divisionHeroTitleWrap}>
@@ -600,7 +653,7 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
                       </div>
                       <div>
                         <div className={styles.divisionTitle}>
-                          Omnimart supermarket
+                          {storeMod.minimartLabel === 'Mart' ? 'Omnimart supermarket' : storeMod.minimartLabel}
                         </div>
                         <div className={styles.divisionSubtitle}>
                           Retail goods, SKU barcodes, racks &amp; scale units
@@ -632,7 +685,7 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
 
                   <div className={styles.divisionBtnRow}>
                     <Button appearance="secondary" onClick={() => navigate('/catalog/omnimart')}>
-                      Open Omnimart catalog
+                      Open {retailName} items
                     </Button>
                     <Button appearance="subtle" icon={<Add20Regular />} onClick={() => navigate('/catalog/new?module=minimart')}>
                       Add retail item
@@ -850,7 +903,7 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
             </div>
 
             <Caption1 className={styles.tableCaption}>
-              Showing {filteredProducts.length} items
+              Showing {from}–{to} of {total} products
             </Caption1>
           </div>
 
@@ -892,116 +945,162 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
                     </TableCell>
                   </TableRow>
                 ) : (
-                  filteredProducts.map((p) => {
-                    const isLow = p.openingStock !== null && p.openingStock !== undefined && p.openingStock <= (p.minThreshold ?? 10);
+                  pagedProducts.map((p) => {
+                    const isLow = p.openingStock !== null && p.openingStock !== undefined && p.openingStock <= lowStockLimit(p);
                     const isFastFood = p.module === 'fastfood';
 
                     return (
                       <TableRow key={p.id} className={styles.tbodyTr}>
                         <TableCell className={styles.tdDetails}>
                           <div className={styles.prodDetailsRow}>
-                            <div className={styles.prodThumbnailWrap}>
+                            <div
+                              style={{
+                                width: '46px',
+                                height: '46px',
+                                borderRadius: '12px',
+                                backgroundColor: tokens.colorNeutralBackground3,
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                overflow: 'hidden',
+                                flexShrink: 0,
+                                border: `1px solid ${tokens.colorNeutralStroke2}`,
+                                boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
+                              }}
+                            >
                               {p.imageBase64 || p.imageUrl ? (
-                                <img src={p.imageBase64 || p.imageUrl} alt={p.name} className={styles.cardImg} />
-                              ) : isFastFood ? (
-                                <Food24Regular style={{ color: tokens.colorBrandForeground1, width: 22, height: 22 }} />
+                                <img src={p.imageBase64 || p.imageUrl} alt={p.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                               ) : (
-                                <BuildingRetail24Regular style={{ color: tokens.colorPaletteBlueForeground2, width: 22, height: 22 }} />
+                                <span style={{ fontSize: '15px', fontWeight: 700, color: tokens.colorNeutralForeground1, letterSpacing: '0.02em' }}>
+                                  {initials(p.name)}
+                                </span>
                               )}
                             </div>
                             <div className={styles.prodTextCol}>
-                              <Body1
-                                className={styles.prodTitle}
-                                style={{ cursor: 'pointer' }}
-                                onClick={() => navigate(`/catalog/products/${p.id}`, { state: { from: location.pathname + location.search } })}
-                                title="Click to view product details"
-                              >
-                                {p.name}
-                              </Body1>
-                              {p.description && (
-                                <Caption1 className={styles.prodDesc}>
-                                  {p.description}
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <Body1
+                                  className={styles.prodTitle}
+                                  style={{ cursor: 'pointer', fontSize: '14px', fontWeight: 600, color: tokens.colorNeutralForeground1 }}
+                                  onClick={() => navigate(`/catalog/products/${p.id}`, { state: { from: location.pathname + location.search } })}
+                                  title="Click to view product details"
+                                >
+                                  {p.name}
+                                </Body1>
+                                {p.unit && (
+                                  <span
+                                    style={{
+                                      fontSize: '10px',
+                                      fontWeight: 700,
+                                      color: tokens.colorNeutralForeground3,
+                                      backgroundColor: tokens.colorNeutralBackground3,
+                                      padding: '1px 5px',
+                                      borderRadius: '4px',
+                                      letterSpacing: '0.02em',
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    {p.unit.toUpperCase()}
+                                  </span>
+                                )}
+                              </div>
+                              {p.genericName && (
+                                <Caption1 style={{ color: tokens.colorPaletteBlueForeground2, fontWeight: 500, fontSize: '11px', display: 'block', marginTop: '1px' }}>
+                                  {p.genericName}
                                 </Caption1>
                               )}
-
-                              {/* Dual Units / Wholesale Conversion Badge */}
-                              {p.primaryUnit && p.conversionRate && (
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '3px' }}>
-                                  <span style={{ fontSize: '10.5px', backgroundColor: '#EFF6FC', color: tokens.colorPaletteBlueForeground2, padding: '1px 6px', borderRadius: '4px', fontWeight: 600 }}>
-                                    1 {p.primaryUnit} = {p.conversionRate} {p.secondaryUnit || p.unit || 'Pcs'}
-                                  </span>
-                                  {p.secondaryPrice !== undefined && (
-                                    <span style={{ fontSize: '10.5px', color: tokens.colorNeutralForeground2 }}>
-                                      (@ {formatPKR(p.secondaryPrice)}/pc)
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-
-                              {/* Batch Number & Expiry Badge */}
-                              {p.expiryDate && (() => {
-                                const diff = Math.ceil((new Date(p.expiryDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
-                                const isExp = diff < 0;
-                                const isSoon = diff >= 0 && diff <= 30;
-                                return (
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '3px' }}>
-                                    <span style={{
-                                      fontSize: '10.5px',
-                                      padding: '1px 6px',
-                                      borderRadius: '4px',
-                                      fontWeight: 600,
-                                      backgroundColor: isExp ? '#FDF3F4' : isSoon ? '#FFF8E6' : '#F1F9F4',
-                                      color: isExp ? '#D13438' : isSoon ? '#D97706' : '#107C41',
-                                      border: `1px solid ${isExp ? '#F9D9DC' : isSoon ? '#FCE3A1' : '#CEEAD6'}`
-                                    }}>
-                                      {isExp ? `Expired (${Math.abs(diff)}d ago)` : isSoon ? `Exp in ${diff} days` : `Exp: ${new Date(p.expiryDate).toLocaleDateString()}`}
-                                    </span>
-                                    {p.batchNumber && (
-                                      <span style={{ fontSize: '10px', color: '#8A8886', fontFamily: 'monospace' }}>
-                                        #{p.batchNumber}
-                                      </span>
-                                    )}
-                                  </div>
-                                );
-                              })()}
                             </div>
                           </div>
                         </TableCell>
 
                         <TableCell className={styles.tdCell}>
-                          <div className={styles.badgeRow}>
-                            <span className={isFastFood ? styles.categoryPillFood : styles.categoryPillRetail}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                backgroundColor: isFastFood ? 'rgba(239, 68, 68, 0.10)' : 'rgba(14, 165, 233, 0.10)',
+                                color: isFastFood ? '#E51937' : '#0284C7',
+                                border: `1px solid ${isFastFood ? 'rgba(239, 68, 68, 0.22)' : 'rgba(14, 165, 233, 0.22)'}`,
+                                padding: '2px 8px',
+                                borderRadius: '6px',
+                                fontWeight: 600,
+                                fontSize: '11.5px',
+                              }}
+                            >
                               {p.category}
                             </span>
-                            <span className={styles.typeTag}>
+                            <span style={{ fontSize: '10px', fontWeight: 600, color: tokens.colorNeutralForeground3, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                               {isFastFood ? 'Food' : 'Retail'}
                             </span>
                           </div>
                         </TableCell>
 
                         <TableCell className={styles.tdCell}>
-                          <div style={{ display: 'flex', alignItems: 'baseline' }}>
-                            <span className={styles.priceNumber}>{p.price.toLocaleString()}</span>
-                            <span className={styles.currencyTag}>PKR</span>
+                          <div>
+                            <div style={{ fontSize: '14px', fontWeight: 700, color: '#E51937', fontVariantNumeric: 'tabular-nums' }}>
+                              PKR {Number(p.price || 0).toLocaleString()}
+                            </div>
+                            {p.secondaryPrice != null && (
+                              <div style={{ fontSize: '10.5px', color: tokens.colorNeutralForeground3, marginTop: '1px' }}>
+                                PKR {Number(p.secondaryPrice).toLocaleString()}/{p.secondaryUnit || 'pc'}
+                              </div>
+                            )}
                           </div>
                         </TableCell>
 
                         <TableCell className={styles.tdCell}>
-                          <span className={styles.costCaption}>
-                            {p.costPrice ? `${p.costPrice.toLocaleString()} PKR` : '—'}
-                          </span>
+                          <div>
+                            <div style={{ fontSize: '13px', fontWeight: 600, color: tokens.colorNeutralForeground2, fontVariantNumeric: 'tabular-nums' }}>
+                              {p.costPrice != null ? `PKR ${Number(p.costPrice).toLocaleString()}` : '—'}
+                            </div>
+                            {p.costPrice != null && Number(p.costPrice) > 0 && Number(p.price || 0) > Number(p.costPrice) && (
+                              <span
+                                style={{
+                                  fontSize: '10px',
+                                  fontWeight: 600,
+                                  color: '#10B981',
+                                  backgroundColor: 'rgba(16, 185, 129, 0.10)',
+                                  padding: '1px 5px',
+                                  borderRadius: '4px',
+                                  display: 'inline-block',
+                                  marginTop: '2px',
+                                }}
+                              >
+                                +{marginPercent(p.price, p.costPrice)}% margin
+                              </span>
+                            )}
+                          </div>
                         </TableCell>
 
                         {activeTab !== 'fastfood' && (
                           <TableCell className={styles.tdCell}>
-                            <Badge
-                              size="medium"
-                              appearance="filled"
-                              color={isLow ? 'danger' : 'success'}
-                              className={styles.stockBadge}
-                            >
-                              {p.openingStock ?? 0} {p.unit || 'PCS'}
-                            </Badge>
+                            {(() => {
+                              const isOut = p.openingStock !== null && p.openingStock !== undefined && p.openingStock <= 0;
+                              const isLowStock = !isOut && p.openingStock !== null && p.openingStock !== undefined && p.openingStock <= lowStockLimit(p);
+                              const toneColor = isOut ? '#EF4444' : isLowStock ? '#F59E0B' : '#10B981';
+                              const bgColor = isOut ? 'rgba(239, 68, 68, 0.10)' : isLowStock ? 'rgba(245, 158, 11, 0.10)' : 'rgba(16, 185, 129, 0.10)';
+                              const borderColor = isOut ? 'rgba(239, 68, 68, 0.25)' : isLowStock ? 'rgba(245, 158, 11, 0.25)' : 'rgba(16, 185, 129, 0.25)';
+
+                              return (
+                                <div
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    padding: '4px 10px',
+                                    borderRadius: '6px',
+                                    backgroundColor: bgColor,
+                                    border: `1px solid ${borderColor}`,
+                                  }}
+                                >
+                                  <Box20Regular style={{ width: 14, height: 14, color: toneColor, flexShrink: 0 }} />
+                                  <span style={{ fontSize: '12px', fontWeight: 700, color: toneColor, fontVariantNumeric: 'tabular-nums' }}>
+                                    {isOut ? 'Out of Stock' : `${Number(p.openingStock || 0).toLocaleString()} ${p.unit || 'PCS'}`}
+                                  </span>
+                                </div>
+                              );
+                            })()}
                           </TableCell>
                         )}
 
@@ -1023,20 +1122,54 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
                             </div>
                           ) : (
                             <div className={styles.skuCol}>
-                              <Caption1 className={styles.skuCode}>{p.skuCode || '—'}</Caption1>
+                              <span
+                                style={{
+                                  fontFamily: tokens.fontFamilyMonospace,
+                                  fontWeight: 600,
+                                  fontSize: '11.5px',
+                                  color: tokens.colorNeutralForeground2,
+                                  backgroundColor: tokens.colorNeutralBackground3,
+                                  padding: '2px 6px',
+                                  borderRadius: '4px',
+                                  width: 'fit-content',
+                                }}
+                              >
+                                {p.skuCode || '—'}
+                              </span>
                               {p.rackLocation && (
-                                <Caption1 className={styles.rackText}>Rack: {p.rackLocation}</Caption1>
+                                <span style={{ fontSize: '11px', color: tokens.colorNeutralForeground3, marginTop: '2px' }}>
+                                  Rack: {p.rackLocation}
+                                </span>
                               )}
                             </div>
                           )}
                         </TableCell>
 
                         <TableCell className={styles.tdActions}>
-                          <div className={styles.actionsRow}>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                             <button
                               type="button"
-                              className={styles.actionBtn}
-                              style={{ border: 'none', background: 'transparent', outline: 'none', cursor: 'pointer', padding: 0 }}
+                              style={{
+                                width: '30px',
+                                height: '30px',
+                                borderRadius: '6px',
+                                border: `1px solid ${tokens.colorNeutralStroke2}`,
+                                backgroundColor: tokens.colorNeutralBackground1,
+                                color: tokens.colorNeutralForeground2,
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                transition: 'all 0.15s ease',
+                              }}
+                              onMouseEnter={(e) => {
+                                e.currentTarget.style.backgroundColor = tokens.colorNeutralBackground1Hover;
+                                e.currentTarget.style.color = tokens.colorNeutralForeground1;
+                              }}
+                              onMouseLeave={(e) => {
+                                e.currentTarget.style.backgroundColor = tokens.colorNeutralBackground1;
+                                e.currentTarget.style.color = tokens.colorNeutralForeground2;
+                              }}
                               onClick={() => navigate(`/catalog/products/${p.id}`, { state: { from: location.pathname + location.search } })}
                               title="View Product Details"
                             >
@@ -1044,8 +1177,27 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
                             </button>
                             <button
                               type="button"
-                              className={styles.actionBtn}
-                              style={{ border: 'none', background: 'transparent', outline: 'none', cursor: 'pointer', padding: 0 }}
+                              style={{
+                                width: '30px',
+                                height: '30px',
+                                borderRadius: '6px',
+                                border: `1px solid ${tokens.colorNeutralStroke2}`,
+                                backgroundColor: tokens.colorNeutralBackground1,
+                                color: tokens.colorPaletteBlueForeground2,
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                transition: 'all 0.15s ease',
+                              }}
+                              onMouseEnter={(e) => {
+                                e.currentTarget.style.backgroundColor = tokens.colorNeutralBackground1Hover;
+                                e.currentTarget.style.borderColor = tokens.colorPaletteBlueBorderActive;
+                              }}
+                              onMouseLeave={(e) => {
+                                e.currentTarget.style.backgroundColor = tokens.colorNeutralBackground1;
+                                e.currentTarget.style.borderColor = tokens.colorNeutralStroke2;
+                              }}
                               onClick={() => handleOpenEditProduct(p)}
                               title="Edit Product"
                             >
@@ -1053,8 +1205,25 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
                             </button>
                             <button
                               type="button"
-                              className={styles.actionBtnDelete}
-                              style={{ border: 'none', background: 'transparent', outline: 'none', cursor: 'pointer', padding: 0 }}
+                              style={{
+                                width: '30px',
+                                height: '30px',
+                                borderRadius: '6px',
+                                border: '1px solid rgba(239, 68, 68, 0.25)',
+                                backgroundColor: 'rgba(239, 68, 68, 0.06)',
+                                color: '#EF4444',
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                transition: 'all 0.15s ease',
+                              }}
+                              onMouseEnter={(e) => {
+                                e.currentTarget.style.backgroundColor = 'rgba(239, 68, 68, 0.15)';
+                              }}
+                              onMouseLeave={(e) => {
+                                e.currentTarget.style.backgroundColor = 'rgba(239, 68, 68, 0.06)';
+                              }}
                               onClick={() => handleDeleteProduct(p)}
                               title="Delete Product"
                             >
@@ -1070,16 +1239,34 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
             </Table>
           </div>
 
+          {/* Interactive Pagination Bar */}
+          <div style={{ padding: '4px 12px', borderTop: `1px solid ${tokens.colorNeutralStroke2}`, backgroundColor: tokens.colorNeutralBackground1 }}>
+            <Pager
+              page={page}
+              pageCount={pageCount}
+              setPage={setPage}
+              total={total}
+              from={from}
+              to={to}
+              pageSize={pageSize}
+              onPageSizeChange={setPageSize}
+              noun="products"
+            />
+          </div>
+
           {/* Table Footer with Summary Telemetry */}
           <div className={styles.tableFooterBar}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{ fontWeight: 600 }}>Showing {filteredProducts.length} items</span>
+              <span style={{ fontWeight: 600 }}>Showing {from}–{to} of {total} products</span>
               <span>•</span>
               <span>Category: {selectedCategory === 'ALL' ? 'All Categories' : selectedCategory}</span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <span style={{ width: 7, height: 7, borderRadius: '50%', backgroundColor: tokens.colorStatusSuccessBackground3, display: 'inline-block' }} />
-              <span style={{ fontWeight: 600, color: tokens.colorNeutralForeground1, fontSize: '11.5px' }}>Fast Food POS Active</span>
+              <span style={{ fontWeight: 600, color: tokens.colorNeutralForeground1, fontSize: '11.5px' }}>
+                {/* Which counter sells the items listed here */}
+                Sold at {activeTab === 'fastfood' ? 'Fast Food POS' : activeTab === 'minimart' ? retailPosLabel : [storeMod.allowFastFood && 'Fast Food POS', storeMod.allowMinimart && retailPosLabel].filter(Boolean).join(' & ')}
+              </span>
             </div>
           </div>
         </div>
@@ -1110,28 +1297,27 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
                   
                   {/* Module & Category Row */}
                   <div className={styles.formGrid2Col}>
-                    <div className={styles.formBottomAlign}>
-                      <Controller
-                        control={productForm.control}
-                        name="module"
-                        render={({ field }) => (
-                          <CustomSelect
-                            label="Target Module"
-                            required
-                            value={field.value}
-                            options={[
-                              ...(hasFastFood ? [{ value: 'fastfood', label: 'Food' }] : []),
-                              ...(hasOmnimart ? [{ value: 'minimart', label: 'Mart' }] : []),
-                            ]}
-                            onChange={(val) => {
-                              field.onChange(val as ModuleKey);
-                              const firstCat = categories.find((c) => c.module === val)?.name || 'General';
-                              productForm.setValue('category', firstCat);
-                            }}
-                          />
-                        )}
-                      />
-                    </div>
+                    {storeMod.hasMultipleModules && (
+                      <div className={styles.formBottomAlign}>
+                        <Controller
+                          control={productForm.control}
+                          name="module"
+                          render={({ field }) => (
+                            <CustomSelect
+                              label="Target Module"
+                              required
+                              value={field.value}
+                              options={storeMod.moduleOptions}
+                              onChange={(val) => {
+                                field.onChange(val as ModuleKey);
+                                const firstCat = categories.find((c) => c.module === val)?.name || 'General';
+                                productForm.setValue('category', firstCat);
+                              }}
+                            />
+                          )}
+                        />
+                      </div>
+                    )}
 
                     <div className={styles.formBottomAlign}>
                       <div className={styles.categoryHeaderRow}>
@@ -1188,7 +1374,7 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
                         <CustomInput
                           label="Item / Product Name"
                           required
-                          placeholder="e.g. Crispy Zinger Burger, Super Basmati Rice, or Fresh Milk"
+                          placeholder="Enter product name..."
                           value={field.value || ''}
                           onChange={field.onChange}
                           error={productForm.formState.errors.name?.message}
@@ -1205,7 +1391,7 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
                       render={({ field }) => (
                         <CustomInput
                           label="Urdu Name / نام اردو میں (اختیاری)"
-                          placeholder="مثلاً: کرسپی زنگر برگر یا باسمتی چاول"
+                          placeholder="اردو نام درج کریں (اختیاری)"
                           value={field.value || ''}
                           onChange={field.onChange}
                         />
@@ -1239,14 +1425,25 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
                         name="costPrice"
                         render={({ field }) => (
                           <CustomInput
-                            label="Purchase Cost Price (PKR)"
+                            label={editingProduct ? 'Average Cost (PKR)' : 'Purchase Cost Price (PKR)'}
                             type="number"
                             placeholder="e.g. 320"
+                            disabled={!!editingProduct && !canChangeCost}
+                            title={editingProduct && !canChangeCost ? 'Set by purchases. Changing it needs the Stock Corrections permission.' : undefined}
                             value={field.value !== undefined ? String(field.value) : ''}
                             onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
                           />
                         )}
                       />
+                      {(() => {
+                        const m = marginPercent(productForm.watch('price'), productForm.watch('costPrice'));
+                        if (m === null) return null;
+                        return (
+                          <span style={{ display: 'block', marginTop: 4, fontSize: 12, color: m <= 0 ? tokens.colorPaletteRedForeground1 : tokens.colorNeutralForeground3 }}>
+                            {m <= 0 ? 'Sale price is at or below cost' : `Margin ${m}%`}
+                          </span>
+                        );
+                      })()}
                     </div>
                   </div>
 
@@ -1289,9 +1486,10 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
                         name="openingStock"
                         render={({ field }) => (
                           <CustomInput
-                            label="Opening Stock"
+                            label={editingProduct ? 'Current Stock (change via Stock In / Out / Count)' : 'Opening Stock'}
                             type="number"
                             placeholder="50"
+                            disabled={!!editingProduct}
                             value={field.value !== undefined ? String(field.value) : ''}
                             onChange={(e) => field.onChange(e.target.value === '' ? 0 : Number(e.target.value))}
                             error={productForm.formState.errors.openingStock?.message}
@@ -1559,31 +1757,31 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
 
             {/* Form Fields */}
             <div className={styles.catFieldsCol}>
-              {/* 1. Target Store Module */}
-              <Controller
-                control={categoryForm.control}
-                name="module"
-                render={({ field }) => (
-                  <CustomSelect
-                    label="Assign to Module"
-                    required
-                    value={field.value}
-                    options={[
-                      ...(hasFastFood ? [{ value: 'fastfood', label: 'Food' }] : []),
-                      ...(hasOmnimart ? [{ value: 'minimart', label: 'Mart' }] : []),
-                    ]}
-                    onChange={(val) => {
-                      const newMod = val as ModuleKey;
-                      field.onChange(newMod);
-                      if (newMod === 'fastfood') {
-                        categoryForm.setValue('profile', 'food');
-                      } else {
-                        categoryForm.setValue('profile', 'standard');
-                      }
-                    }}
-                  />
-                )}
-              />
+              {/* 1. Target Store Module (shown only when multiple modules exist) */}
+              {storeMod.hasMultipleModules && (
+                <Controller
+                  control={categoryForm.control}
+                  name="module"
+                  render={({ field }) => (
+                    <CustomSelect
+                      label="Assign to Module"
+                      required
+                      value={field.value}
+                      options={storeMod.moduleOptions}
+                      onChange={(val) => {
+                        const newMod = val as ModuleKey;
+                        field.onChange(newMod);
+                        if (newMod === 'fastfood') {
+                          categoryForm.setValue('profile', 'food');
+                        } else {
+                          const available = getFilteredProfileOptions('minimart', businessProfiles);
+                          categoryForm.setValue('profile', available[0]?.value || 'standard');
+                        }
+                      }}
+                    />
+                  )}
+                />
+              )}
 
               {/* 2. Industry Profile */}
               <div>
@@ -1734,6 +1932,15 @@ export function ProductsCatalogView({ initialTab }: { initialTab?: 'all' | 'fast
           </form>
         </DialogSurface>
       </Dialog>
+
+      <CatalogImportExportModal
+        mode={importExportMode}
+        onClose={() => setImportExportMode(null)}
+        allProducts={activeProducts}
+        filteredProducts={activeTab === 'all' ? activeProducts : filteredProducts}
+        categories={categories}
+        scopeLabel={activeTab === 'all' ? 'all' : activeTab}
+      />
     </div>
   );
 }

@@ -8,10 +8,13 @@ import { VariantPickerDialog } from '@/features/pos/dialogs/VariantPickerDialog'
 import { KitchenNoteDialog } from '@/features/pos/dialogs/KitchenNoteDialog';
 import { ParkedOrdersDialog } from '@/features/pos/dialogs/ParkedOrdersDialog';
 import { ReceiptPreviewDialog } from '@/features/pos/dialogs/ReceiptPreviewDialog';
+import { RecentBillsDialog } from '@/features/pos/dialogs/RecentBillsDialog';
 import { ExpandedCartDrawer } from '@/features/pos/dialogs/ExpandedCartDrawer';
 import { A4InvoiceDialog } from '@/features/pos/dialogs/A4InvoiceDialog';
 import { WeightScaleDialog } from '@/features/pos/dialogs/WeightScaleDialog';
 import { BulkQtyDialog } from '@/features/pos/dialogs/BulkQtyDialog';
+import { DualUnitDialog } from '@/features/pos/dialogs/DualUnitDialog';
+import { QuickAddProductDialog } from '@/features/pos/dialogs/QuickAddProductDialog';
 import { DIALOG_SMOKE, useEscapeToClose } from '@/features/pos/posDialog';
 
 /** Below this window width the order pane turns into a bottom sheet. */
@@ -172,6 +175,9 @@ export function PosCounterView(props: PosCounterProps): React.JSX.Element {
       {/* ── Modal: Thermal Receipt Preview Modal ── */}
       <ReceiptPreviewDialog pos={pos} />
 
+      {/* ── Modal: Recent Bills & Invoices History Drawer ── */}
+      <RecentBillsDialog pos={pos} />
+
       {/* ── Drawer: Expanded Cart List with Blurry Backdrop ── */}
       <ExpandedCartDrawer pos={pos} />
 
@@ -181,8 +187,14 @@ export function PosCounterView(props: PosCounterProps): React.JSX.Element {
       {/* ── Modal: Loose / Weight Scale Calculator ── */}
       <WeightScaleDialog pos={pos} />
 
+      {/* ── Modal: Dual Unit / Packaging Selector (Wholesale vs Retail Piece) ── */}
+      <DualUnitDialog pos={pos} />
+
       {/* ── Modal: Wholesale Quantity Numpad / Multiplier Popover ── */}
       <BulkQtyDialog pos={pos} />
+
+      {/* ── Modal: Quick Add Product & Instant Stock In (F3) ── */}
+      <QuickAddProductDialog pos={pos} />
     </div>
   );
 }

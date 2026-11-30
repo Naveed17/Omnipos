@@ -50,6 +50,15 @@ html, body, #root, main, table, tr, td, th, p, span, h1, h2, h3, h4, h5, h6, inp
   -webkit-user-select: text;
 }
 
+/* Table column headers: one readable size across every screen. Printed documents (A4 invoice,
+   quotation) keep their own sizes so the paper layout does not change. */
+th:not([data-print-doc] th),
+[role="columnheader"]:not([data-print-doc] [role="columnheader"]),
+.fui-TableHeaderCell__button {
+  font-size: 13px !important;
+  line-height: 18px;
+}
+
 /* Text selection: accent tint, text keeps its own colour (readable in light and dark) */
 ::selection {
   background-color: rgba(229, 25, 55, 0.28);
@@ -266,29 +275,33 @@ select {
   }
 }
 
-/* ── Barcode Sticker Sheet Layout Utilities ── */
-.thermal-80mm-sheet { width: 65mm !important; max-width: 65mm !important; margin: 0 auto !important; grid-template-columns: 1fr !important; }
+/* ── Barcode Sticker Roll Layout Utilities ── */
 .thermal-50x25-sheet { width: 50mm !important; max-width: 50mm !important; margin: 0 auto !important; grid-template-columns: 1fr !important; }
 .thermal-38x25-sheet { width: 38mm !important; max-width: 38mm !important; margin: 0 auto !important; grid-template-columns: 1fr !important; }
-.a4-sheet-40 { width: 100% !important; grid-template-columns: repeat(4, 1fr) !important; }
-.a4-sheet-24 { width: 100% !important; grid-template-columns: repeat(3, 1fr) !important; }
-.a4-sheet-65 { width: 100% !important; grid-template-columns: repeat(5, 1fr) !important; }
+.thermal-40x30-sheet { width: 40mm !important; max-width: 40mm !important; margin: 0 auto !important; grid-template-columns: 1fr !important; }
+.thermal-50x30-sheet { width: 50mm !important; max-width: 50mm !important; margin: 0 auto !important; grid-template-columns: 1fr !important; }
+.thermal-80mm-sheet { width: 65mm !important; max-width: 65mm !important; margin: 0 auto !important; grid-template-columns: 1fr !important; }
 
-.card-h-thermal-80mm { height: 30mm !important; min-height: 30mm !important; max-height: 30mm !important; font-size: 10px !important; }
 .card-h-thermal-50x25 { height: 25mm !important; min-height: 25mm !important; max-height: 25mm !important; font-size: 9.5px !important; }
 .card-h-thermal-38x25 { height: 25mm !important; min-height: 25mm !important; max-height: 25mm !important; font-size: 8px !important; }
-.card-h-a4-40 { height: 25.4mm !important; min-height: 25.4mm !important; max-height: 25.4mm !important; font-size: 9px !important; }
-.card-h-a4-24 { height: 37mm !important; min-height: 37mm !important; max-height: 37mm !important; font-size: 11px !important; }
-.card-h-a4-65 { height: 21.2mm !important; min-height: 21.2mm !important; max-height: 21.2mm !important; font-size: 7.5px !important; }
+.card-h-thermal-40x30 { height: 30mm !important; min-height: 30mm !important; max-height: 30mm !important; font-size: 8.5px !important; }
+.card-h-thermal-50x30 { height: 30mm !important; min-height: 30mm !important; max-height: 30mm !important; font-size: 9px !important; }
+.card-h-thermal-80mm { height: 30mm !important; min-height: 30mm !important; max-height: 30mm !important; font-size: 10px !important; }
 
-.price-thermal-80mm { font-size: 12px !important; }
 .price-thermal-50x25 { font-size: 11px !important; }
 .price-thermal-38x25 { font-size: 9.5px !important; }
-.price-a4-40 { font-size: 10.5px !important; }
-.price-a4-24 { font-size: 13px !important; }
-.price-a4-65 { font-size: 8.5px !important; }
+.price-thermal-40x30 { font-size: 10.5px !important; }
+.price-thermal-50x30 { font-size: 11px !important; }
+.price-thermal-80mm { font-size: 12px !important; }
 
 .justify-between { justify-content: space-between !important; }
 .justify-center { justify-content: center !important; }
+
+/* ── Global Badges Text Wrap Prevention ── */
+.fui-Badge,
+[class*='fui-Badge'] {
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
 
 

@@ -30,10 +30,15 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { posApi } from '@/lib/api';
 import { offlineDb } from '@/lib/offlineDb';
 import { Product, ProductVariant } from '@shared/types';
+import { getPackLevels, parsePackUnits, formatPackBreakdown } from '@shared/packUnits';
 import { formatPKR } from '@/lib/utils';
 import { CustomInput, CustomSelect } from '@/components/ui';
-import { useAppToast } from '../../context/AppNotificationContext';
+import { CustomDateField } from '@/components/ui/CustomDateField';
+import { useAppToast, useConfirmDialog } from '../../context/AppNotificationContext';
+import { useAuth } from '@/features/auth/AuthContext';
+import { belowCostWarning } from '@/lib/pricing';
 import { useProductDetailsStyles } from './productDetails.styles';
+import { getStockStatus } from '@/lib/stockStatus';
 
 export function ProductDetailsView(): React.JSX.Element {
   const styles = useProductDetailsStyles();
@@ -110,6 +115,9 @@ export function ProductDetailsView(): React.JSX.Element {
   const [editName, setEditName] = useState('');
   const [editPrice, setEditPrice] = useState<number>(0);
   const [editCostPrice, setEditCostPrice] = useState<number>(0);
+  const { hasPermission } = useAuth();
+  const canChangeCost = hasPermission('stock_adjust');
+  const confirmModal = useConfirmDialog();
   const [editStock, setEditStock] = useState<number>(0);
   const [editCategory, setEditCategory] = useState('');
   const [editSku, setEditSku] = useState('');
@@ -118,6 +126,7 @@ export function ProductDetailsView(): React.JSX.Element {
   const [editSecondaryUnit, setEditSecondaryUnit] = useState('');
   const [editConversionRate, setEditConversionRate] = useState<number | ''>('');
   const [editSecondaryPrice, setEditSecondaryPrice] = useState<number | ''>('');
+  const [editGenericName, setEditGenericName] = useState('');
   const [editTrackBatchExpiry, setEditTrackBatchExpiry] = useState(false);
   const [editBatchNumber, setEditBatchNumber] = useState('');
   const [editMfgDate, setEditMfgDate] = useState('');
@@ -136,6 +145,7 @@ export function ProductDetailsView(): React.JSX.Element {
     setEditSecondaryUnit(product.secondaryUnit || '');
     setEditConversionRate(product.conversionRate ?? '');
     setEditSecondaryPrice(product.secondaryPrice ?? '');
+    setEditGenericName(product.genericName || '');
     setEditTrackBatchExpiry(product.trackBatchExpiry ?? false);
     setEditBatchNumber(product.batchNumber || '');
     setEditMfgDate(product.mfgDate || '');
@@ -147,12 +157,28 @@ export function ProductDetailsView(): React.JSX.Element {
   const { mutate: handleSaveEdit, isPending: isSaving } = useMutation({
     mutationFn: async () => {
       if (!product) return;
-      const updated: Product = {
+      const warning = belowCostWarning(editName || product.name, editPrice, editCostPrice);
+      if (warning) {
+        const ok = await confirmModal({ title: 'Selling below cost', message: `${warning}\n\nSave anyway?`, confirmLabel: 'Save anyway', intent: 'danger' });
+        if (!ok) throw new Error('Not saved');
+      }
+      const costChanged = Math.abs(Number(editCostPrice || 0) - Number(product.costPrice || 0)) > 0.005;
+      if (costChanged) {
+        const ok = await confirmModal({
+          title: 'Change the average cost?',
+          message: `The average cost changes from PKR ${Number(product.costPrice || 0).toLocaleString()} to PKR ${Number(editCostPrice || 0).toLocaleString()}. This changes the value of the stock on hand and future profit figures.`,
+          confirmLabel: 'Change cost',
+        });
+        if (!ok) throw new Error('Not saved');
+      }
+      const updated: Product & { costOverride?: boolean } = {
+        ...(costChanged ? { costOverride: true } : {}),
         ...product,
         name: editName.trim() || product.name,
         price: Number(editPrice) || 0,
         costPrice: Number(editCostPrice) || 0,
-        openingStock: Number(editStock) || 0,
+        // Stock is not edited here: it changes only through Stock In / Stock Out / Stock count
+        openingStock: product.openingStock,
         category: editCategory.trim() || product.category,
         skuCode: editSku.trim() || product.skuCode,
         unit: editUnit || product.unit || 'PCS',
@@ -160,6 +186,7 @@ export function ProductDetailsView(): React.JSX.Element {
         secondaryUnit: editSecondaryUnit.trim() || undefined,
         conversionRate: editConversionRate !== '' ? Number(editConversionRate) : undefined,
         secondaryPrice: editSecondaryPrice !== '' ? Number(editSecondaryPrice) : undefined,
+        genericName: editGenericName.trim() || undefined,
         trackBatchExpiry: editTrackBatchExpiry,
         batchNumber: editBatchNumber.trim() || undefined,
         mfgDate: editMfgDate || undefined,
@@ -175,6 +202,7 @@ export function ProductDetailsView(): React.JSX.Element {
       notifySuccess('Product updated successfully!');
     },
     onError: (err: any) => {
+      if (err?.message === 'Not saved') return;
       notifyError(err?.message || 'Failed to update product');
     },
   });
@@ -261,13 +289,16 @@ export function ProductDetailsView(): React.JSX.Element {
   const cost = product.costPrice || 0;
   const price = product.price || 0;
   const stock = product.openingStock ?? 0;
+  // Several pack sizes (Carton / Box / Strip) are edited in the full product form only
+  const hasPackLevels = parsePackUnits(product.packUnits).length > 0;
   const profitMargin = price > 0 ? Math.round(((price - cost) / price) * 100) : 0;
   const totalStockValueCost = stock * cost;
   const totalStockValueRetail = stock * price;
   const img = product.imageBase64 || product.imageUrl;
 
-  const isLowStock = stock > 0 && stock <= (product.minThreshold || 5);
-  const isOutOfStock = stock <= 0;
+  const stockStatus = getStockStatus(product);
+  const isLowStock = stockStatus === 'low';
+  const isOutOfStock = stockStatus === 'out';
 
   return (
     <div className={styles.container}>
@@ -285,7 +316,7 @@ export function ProductDetailsView(): React.JSX.Element {
           <Button
             appearance="primary"
             icon={<Edit20Regular />}
-            onClick={openEditModal}
+            onClick={() => navigate(`/catalog/edit/${product.id}`, { state: { from: location.pathname } })}
           >
             Edit Product
           </Button>
@@ -353,6 +384,11 @@ export function ProductDetailsView(): React.JSX.Element {
             </div>
 
             <h1 className={styles.productTitle}>{product.name}</h1>
+            {product.genericName && (
+              <p style={{ margin: '4px 0 0 0', fontSize: '13px', fontWeight: 600, color: tokens.colorPaletteBlueForeground2 }}>
+                💊 Generic / Salt: {product.genericName}
+              </p>
+            )}
             {product.description && (
               <p className={styles.productDesc}>{product.description}</p>
             )}
@@ -549,8 +585,24 @@ export function ProductDetailsView(): React.JSX.Element {
                 </div>
                 <div style={{ backgroundColor: tokens.colorNeutralBackground3, padding: '10px 12px', borderRadius: '8px', border: `1px solid ${tokens.colorNeutralStroke2}` }}>
                   <span style={{ fontSize: '11px', color: tokens.colorNeutralForeground2, fontWeight: 600, display: 'block' }}>CONVERSION RATIO</span>
-                  <strong style={{ fontSize: '15px' }}>1 {product.primaryUnit || 'BOX'} = {product.conversionRate || 1} {product.secondaryUnit || 'PCS'}</strong>
+                  {parsePackUnits(product.packUnits).length > 0 ? (
+                    getPackLevels(product).map((l) => (
+                      <strong key={l.key} style={{ fontSize: '15px', display: 'block' }}>
+                        1 {l.unit} = {l.factor} {product.secondaryUnit || product.unit || 'PCS'}
+                      </strong>
+                    ))
+                  ) : (
+                    <strong style={{ fontSize: '15px' }}>1 {product.primaryUnit || 'BOX'} = {product.conversionRate || 1} {product.secondaryUnit || 'PCS'}</strong>
+                  )}
                 </div>
+                {Number(product.openingStock) > 0 && getPackLevels(product).length > 0 && (
+                  <div style={{ backgroundColor: tokens.colorNeutralBackground3, padding: '10px 12px', borderRadius: '8px', border: `1px solid ${tokens.colorNeutralStroke2}` }}>
+                    <span style={{ fontSize: '11px', color: tokens.colorNeutralForeground2, fontWeight: 600, display: 'block' }}>STOCK IN PACKS</span>
+                    <strong style={{ fontSize: '15px' }}>
+                      {formatPackBreakdown(Number(product.openingStock), getPackLevels(product), product.secondaryUnit || product.unit || 'PCS')}
+                    </strong>
+                  </div>
+                )}
                 {product.secondaryPrice !== undefined && (
                   <div style={{ backgroundColor: tokens.colorNeutralBackground3, padding: '10px 12px', borderRadius: '8px', border: `1px solid ${tokens.colorNeutralStroke2}` }}>
                     <span style={{ fontSize: '11px', color: tokens.colorNeutralForeground2, fontWeight: 600, display: 'block' }}>RETAIL PIECE PRICE</span>
@@ -655,6 +707,12 @@ export function ProductDetailsView(): React.JSX.Element {
               placeholder="Product Name"
               required
             />
+            <CustomInput
+              label="Generic / Salt Name (Formula)"
+              value={editGenericName}
+              onChange={(e) => setEditGenericName(e.target.value)}
+              placeholder="Enter generic or salt formula (optional)"
+            />
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
               <CustomInput
                 label="Retail Price (PKR)"
@@ -665,8 +723,10 @@ export function ProductDetailsView(): React.JSX.Element {
                 required
               />
               <CustomInput
-                label="Cost Price (PKR)"
+                label="Average Cost (PKR)"
                 type="number"
+                disabled={!canChangeCost}
+                title={!canChangeCost ? 'Set by purchases. Changing it needs the Stock Corrections permission.' : undefined}
                 value={String(editCostPrice)}
                 onChange={(e) => setEditCostPrice(parseFloat(e.target.value) || 0)}
                 placeholder="0"
@@ -674,10 +734,11 @@ export function ProductDetailsView(): React.JSX.Element {
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
               <CustomInput
-                label="Current Stock"
+                label="Current Stock (change via Stock In / Out / Count)"
                 type="number"
                 value={String(editStock)}
-                onChange={(e) => setEditStock(parseFloat(e.target.value) || 0)}
+                disabled
+                title="Stock changes only through stock entries, so the ledger always explains it"
                 placeholder="0"
               />
               <CustomInput
@@ -711,6 +772,8 @@ export function ProductDetailsView(): React.JSX.Element {
                   value={editPrimaryUnit}
                   onChange={(e) => setEditPrimaryUnit(e.target.value)}
                   placeholder="BOX"
+                  disabled={hasPackLevels}
+                  title={hasPackLevels ? 'This item has several pack sizes: edit them in the full product form' : undefined}
                 />
                 <CustomInput
                   label="Retail Unit (e.g. PCS)"
@@ -726,6 +789,8 @@ export function ProductDetailsView(): React.JSX.Element {
                   value={editConversionRate !== '' ? String(editConversionRate) : ''}
                   onChange={(e) => setEditConversionRate(e.target.value === '' ? '' : Number(e.target.value))}
                   placeholder="12"
+                  disabled={hasPackLevels}
+                  title={hasPackLevels ? 'This item has several pack sizes: edit them in the full product form' : undefined}
                 />
                 <CustomInput
                   label="Retail Piece Price (PKR)"
@@ -761,18 +826,8 @@ export function ProductDetailsView(): React.JSX.Element {
                     placeholder="BATCH-2026"
                   />
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '6px' }}>
-                    <CustomInput
-                      label="MFG Date"
-                      type="date"
-                      value={editMfgDate}
-                      onChange={(e) => setEditMfgDate(e.target.value)}
-                    />
-                    <CustomInput
-                      label="Expiry Date"
-                      type="date"
-                      value={editExpiryDate}
-                      onChange={(e) => setEditExpiryDate(e.target.value)}
-                    />
+                    <CustomDateField label="MFG Date" value={editMfgDate} onChange={setEditMfgDate} />
+                    <CustomDateField label="Expiry Date" value={editExpiryDate} onChange={setEditExpiryDate} />
                   </div>
                 </>
               )}
@@ -797,9 +852,10 @@ export function ProductDetailsView(): React.JSX.Element {
       {/* Delete Confirmation Modal */}
       <Dialog open={isDeleteDialogOpen} onOpenChange={(_, data) => setIsDeleteDialogOpen(data.open)}>
         <DialogSurface style={{ maxWidth: '400px' }}>
-          <DialogTitle>Delete Product?</DialogTitle>
+          <DialogTitle>Remove product?</DialogTitle>
           <DialogBody>
-            Are you sure you want to delete <strong>{product.name}</strong>? This action cannot be undone.
+            Remove <strong>{product.name}</strong>? An item with sales or stock history is archived (hidden from lists and
+            the POS, its history kept); an item with none is deleted. Items still in stock must be written off first.
           </DialogBody>
           <DialogActions style={{ marginTop: '16px' }}>
             <Button appearance="secondary" onClick={() => setIsDeleteDialogOpen(false)}>
@@ -811,7 +867,7 @@ export function ProductDetailsView(): React.JSX.Element {
               onClick={() => handleDelete()}
               disabled={isDeleting}
             >
-              {isDeleting ? 'Deleting...' : 'Yes, Delete'}
+              {isDeleting ? 'Removing…' : 'Remove'}
             </Button>
           </DialogActions>
         </DialogSurface>

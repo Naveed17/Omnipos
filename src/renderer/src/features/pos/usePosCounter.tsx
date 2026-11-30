@@ -1,5 +1,5 @@
 import { CustomerOption, FastFoodOrderType, ParkedOrder, PosCounterProps } from '@/features/pos/posTypes';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAppToast } from '@/context/AppNotificationContext';
 import { useAppTheme } from '@/theme/AppProviders';
@@ -7,20 +7,25 @@ import React, { useState } from 'react';
 import { getTokens } from '@/features/pos/posTokens';
 import { useLicense } from '@/features/auth/LicenseModulesContext';
 import { CartLine, Category, Order, Product } from '@shared/types';
+import { getPackLevels, BASE_UNIT_KEY, LEGACY_PACK_KEY } from '@shared/packUnits';
 import { StoreSettings } from '@/features/admin/AdminSettingsView';
 import { KEYS, storage } from '@/lib/storage';
 import { generateQrDataUrl } from '@/lib/qrCode';
+import { getEffectiveGoogleQrUrl } from '@/lib/googleMapsUrl';
 import { posApi, resolveApiUrl } from '@/lib/api';
 import { playBeep, playErrorBeep, playSuccessChime } from '@/lib/soundFx';
 import { nowISO, uid } from '@/lib/utils';
 import { printKitchenKot } from '@/lib/kotPrinter';
 import { printCustomerReceipt } from '@/lib/receiptPrinter';
+import { getStockStatus } from '@/lib/stockStatus';
+import { creditLimitProblem } from '@/lib/khataRules';
+import { offlineDb } from '@/lib/offlineDb';
 
 /**
  * All state, data loading, effects and handlers of the POS counter screen.
  * Moved verbatim from PosCounterView (P3 split) — hook order is unchanged.
  */
-export type PosViewMode = 'grid' | 'table' | 'tiles';
+export type PosViewMode = 'table' | 'tiles';
 // v2: the tile board became the default for both terminals, so older saved choices start fresh.
 const VIEW_MODE_KEY = 'omnipos_pos_view_mode_v2';
 
@@ -28,7 +33,7 @@ function readViewMode(module: string): PosViewMode {
   const fallback: PosViewMode = 'tiles';
   try {
     const saved = JSON.parse(localStorage.getItem(VIEW_MODE_KEY) || '{}')[module];
-    if (saved === 'tiles' || saved === 'grid' || (saved === 'table' && module !== 'fastfood')) return saved;
+    if (saved === 'tiles' || saved === 'table') return saved;
   } catch {
     /* storage unavailable or corrupt */
   }
@@ -46,6 +51,7 @@ function writeViewMode(module: string, mode: PosViewMode) {
 
 export function usePosCounter({ module, modeType }: PosCounterProps) {
   const navigate = useNavigate();
+  const location = useLocation();
   const queryClient = useQueryClient();
   const { notifySuccess, notifyWarning } = useAppToast();
   const { mode } = useAppTheme();
@@ -60,6 +66,31 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [selectedQty, setSelectedQty] = useState(1);
   const [cart, setCart] = useState<CartLine[]>([]);
+  // Quotation whose items are in the cart; it is marked converted when this cart is sold
+  const [linkedQuotation, setLinkedQuotation] = useState<{ id: string; quoteNumber: string } | null>(null);
+  // Set when a quotation with an advance is loaded: the advance is applied once the cart total is known
+  const [pendingAdvanceKhataId, setPendingAdvanceKhataId] = useState<string | null>(null);
+  const prevCartLen = React.useRef(0);
+  React.useEffect(() => {
+    // Emptying the cart (sold, parked or cleared by hand) drops the link to the quotation
+    if (prevCartLen.current > 0 && cart.length === 0) setLinkedQuotation(null);
+    prevCartLen.current = cart.length;
+  }, [cart.length]);
+
+  // Load items from external navigation (e.g. Orders Directory "Load to POS Cart")
+  React.useEffect(() => {
+    const state = location.state as any;
+    if (state?.loadOrderLines && Array.isArray(state.loadOrderLines) && state.loadOrderLines.length > 0) {
+      setCart(state.loadOrderLines);
+      if (typeof state.loadDiscount === 'number' && state.loadDiscount > 0) {
+        setDiscountMode('percent');
+        setDiscountValue(state.loadDiscount);
+        setDiscountInput(String(state.loadDiscount));
+      }
+      notifySuccess(`✓ Loaded ${state.loadOrderLines.length} items from previous bill into cart`);
+      window.history.replaceState({}, document.title);
+    }
+  }, [location.state]);
   const [isCartExpanded, setIsCartExpanded] = useState(false);
   const [discountMode, setDiscountMode] = useState<'percent' | 'fixed'>('percent');
   const [discountValue, setDiscountValue] = useState<number>(0);
@@ -68,6 +99,7 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
   const [isSuccess, setIsSuccess] = useState(false);
   const [lastOrder, setLastOrder] = useState<Order | null>(null);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
+  const [showRecentBillsModal, setShowRecentBillsModal] = useState(false);
   const [showA4Invoice, setShowA4Invoice] = useState(false);
   const [paymentMode, setPaymentMode] = useState<'cash' | 'card' | 'khata' | 'split'>('cash');
   const [splitCashAmount, setSplitCashAmount] = useState<number | ''>('');
@@ -92,14 +124,15 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
   const [modalReceiptLang, setModalReceiptLang] = useState<'english' | 'urdu' | 'bilingual'>('english');
   const [modalGoogleQrDataUrl, setModalGoogleQrDataUrl] = useState<string>('');
   React.useEffect(() => {
-    if (storeSettings.showGoogleMapQrOnReceipt !== false && storeSettings.googleMapsUrl) {
-      generateQrDataUrl(storeSettings.googleMapsUrl, { width: 100, margin: 1 })
+    const effectiveUrl = getEffectiveGoogleQrUrl(storeSettings);
+    if (storeSettings.showGoogleMapQrOnReceipt !== false && effectiveUrl) {
+      generateQrDataUrl(effectiveUrl, { width: 100, margin: 1 })
         .then(setModalGoogleQrDataUrl)
         .catch(() => setModalGoogleQrDataUrl(''));
     } else {
       setModalGoogleQrDataUrl('');
     }
-  }, [storeSettings.showGoogleMapQrOnReceipt, storeSettings.googleMapsUrl]);
+  }, [storeSettings.showGoogleMapQrOnReceipt, storeSettings.googleMapsUrl, storeSettings.googleReviewUrl, storeSettings.googleQrAction]);
   const refreshStoreSettings = React.useCallback(() => {
     const updated = storage.getItem<StoreSettings>(KEYS.storeSettings, {
       storeName: module === 'fastfood' ? 'OMNIPOS RESTAURANT' : 'OMNIPOS RETAIL',
@@ -177,6 +210,19 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
   const [weightAmount, setWeightAmount] = useState<number>(1.0);
   const [weightCalcMode, setWeightCalcMode] = useState<'weight' | 'rupees'>('weight');
   const [targetRupees, setTargetRupees] = useState<number>(50);
+  /* Dual Unit Packaging / Unit Selector Popover */
+  const [dualUnitProduct, setDualUnitProduct] = useState<Product | null>(null);
+  /* Quick Add Product & Instant Stock In Dialog (F3 Shortcut) */
+  const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
+  const [quickAddInitialBarcode, setQuickAddInitialBarcode] = useState('');
+  const openQuickAdd = React.useCallback((barcode?: string) => {
+    setQuickAddInitialBarcode(barcode || '');
+    setIsQuickAddOpen(true);
+  }, []);
+  const closeQuickAdd = React.useCallback(() => {
+    setIsQuickAddOpen(false);
+    setQuickAddInitialBarcode('');
+  }, []);
   /* Quick Quantity Numpad / Multiplier Popover */
   const [editingQtyItem, setEditingQtyItem] = useState<{
     productId: string;
@@ -239,13 +285,33 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
   }, [customerKhatas]);
   /* Auto-load Quotation if transferred from Quotations view */
   React.useEffect(() => {
+    void (async () => {
     try {
       const pendingRaw = localStorage.getItem('pos_pending_quotation_load');
       if (pendingRaw) {
+        localStorage.removeItem('pos_pending_quotation_load');
         const pending = JSON.parse(pendingRaw);
+        if (pending?.quotationId) {
+          // A sold or expired quotation must not be rung up again
+          try {
+            await posApi.getOpenableQuotation(pending.quotationId);
+          } catch (err: any) {
+            notifyWarning('Quotation not loaded', err?.message || 'This quotation can no longer be sold.');
+            return;
+          }
+        }
         if (pending && Array.isArray(pending.lines) && pending.lines.length > 0) {
           setCart(pending.lines);
-          if (pending.customerName) {
+          if (pending.quotationId) {
+            setLinkedQuotation({ id: pending.quotationId, quoteNumber: pending.quoteNumber || '' });
+          }
+          const advanceAccount = pending.advanceKhataId ? await offlineDb.khatas.get(pending.advanceKhataId) : undefined;
+          if (advanceAccount) {
+            setSelectedCustomer(advanceAccount as any);
+            setSelectedKhataId(advanceAccount.id);
+            if (advanceAccount.phone) setCustomerPhone(advanceAccount.phone);
+            setPendingAdvanceKhataId(advanceAccount.id);
+          } else if (pending.customerName) {
             setSelectedCustomer({
               name: pending.customerName,
               phone: pending.customerPhone || '',
@@ -261,11 +327,11 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
           notifySuccess(`Loaded ${pending.lines.length} item(s) from Quotation #${pending.quoteNumber || ''}`);
           playSuccessChime();
         }
-        localStorage.removeItem('pos_pending_quotation_load');
       }
     } catch (e) {
       console.warn('Error loading pending quotation into POS cart:', e);
     }
+    })();
   }, []);
   const handleSelectCustomer = (cust: CustomerOption) => {
     setSelectedCustomer(cust);
@@ -394,6 +460,7 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
       const matchesSearch =
         !q ||
         p.name.toLowerCase().includes(q) ||
+        (p.genericName && p.genericName.toLowerCase().includes(q)) ||
         (p.skuCode && p.skuCode.toLowerCase().includes(q)) ||
         (p.barcode && p.barcode.toLowerCase().includes(q)) ||
         (p.category && p.category.toLowerCase().includes(q)) ||
@@ -449,10 +516,64 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
     return isWeightUnit(unit) || isLiquidUnit(unit);
   };
   /* Barcode Scanner Logic (Hardware Gun & Fast Keyboard Input) */
-  const handleBarcodeScan = (e?: React.FormEvent) => {
+  const handleBarcodeScan = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const raw = barcodeInput.trim();
     if (!raw) return;
+
+    // ── First: Check if this scanned barcode is a Bill / Order Barcode ──
+    const cleanBillTerm = raw.replace(/^(BILL|INV|ORD)[-:#]/i, '').trim();
+    let matchedOrder: Order | undefined = undefined;
+    try {
+      matchedOrder = await offlineDb.orders.get(cleanBillTerm);
+      if (!matchedOrder && cleanBillTerm !== raw) {
+        matchedOrder = await offlineDb.orders.get(raw);
+      }
+      if (!matchedOrder) {
+        const allLocalOrders = await offlineDb.orders.toArray();
+        matchedOrder = allLocalOrders.find(
+          (o) =>
+            o.id.toLowerCase() === raw.toLowerCase() ||
+            o.id.toLowerCase() === cleanBillTerm.toLowerCase() ||
+            (cleanBillTerm.length >= 6 && o.id.toLowerCase().endsWith(cleanBillTerm.toLowerCase()))
+        );
+      }
+    } catch (err) {
+      console.warn('[POS] Error looking up bill barcode:', err);
+    }
+
+    if (matchedOrder) {
+      playSuccessChime();
+      setBarcodeInput('');
+      setLastOrder(matchedOrder);
+      setShowReceiptModal(true);
+
+      // Load items from this scanned bill into the active cart
+      if (matchedOrder.lines && matchedOrder.lines.length > 0) {
+        setCart(matchedOrder.lines);
+        if (matchedOrder.discountPercent) {
+          setDiscountMode('percent');
+          setDiscountValue(matchedOrder.discountPercent);
+          setDiscountInput(String(matchedOrder.discountPercent));
+        }
+        if (
+          matchedOrder.paymentMode &&
+          (matchedOrder.paymentMode === 'cash' ||
+            matchedOrder.paymentMode === 'card' ||
+            matchedOrder.paymentMode === 'khata' ||
+            matchedOrder.paymentMode === 'split')
+        ) {
+          setPaymentMode(matchedOrder.paymentMode as any);
+        }
+      }
+
+      setLastScannedFeedback({
+        isSuccess: true,
+        text: `✓ Bill #${matchedOrder.id.slice(-6).toUpperCase()} scanned! (${matchedOrder.lines?.length || 0} items in cart)`,
+      });
+      setTimeout(() => setLastScannedFeedback(null), 4000);
+      return;
+    }
 
     let qty = 1;
     let lookupTerm = raw;
@@ -591,6 +712,14 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
         return;
       }
 
+      const conv = getUnitConversion(found);
+      if (conv) {
+        setDualUnitProduct(found);
+        setBarcodeInput('');
+        playBeep();
+        return;
+      }
+
       addToCart(found, qty);
       setLastScannedFeedback({
         isSuccess: true,
@@ -599,12 +728,30 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
       setBarcodeInput('');
       setTimeout(() => setLastScannedFeedback(null), 3500);
     } else {
+      // Check if lookupTerm matches generic / salt name (Pharmacy support)
+      const genericMatches = products.filter(
+        (p) => p.genericName && p.genericName.toLowerCase().includes(termLower)
+      );
+      if (genericMatches.length > 0) {
+        setSearchTerm(lookupTerm);
+        setActiveCategory('All');
+        setBarcodeInput('');
+        playBeep();
+        setLastScannedFeedback({
+          isSuccess: true,
+          text: `Found ${genericMatches.length} medicine${genericMatches.length > 1 ? 's' : ''} for salt "${lookupTerm}"`,
+        });
+        setTimeout(() => setLastScannedFeedback(null), 3500);
+        return;
+      }
+
       playErrorBeep();
       setLastScannedFeedback({
         isSuccess: false,
-        text: `"${lookupTerm}" not found in catalog`
+        text: `"${lookupTerm}" not found (Press F3 to Quick Add)`
       });
-      setTimeout(() => setLastScannedFeedback(null), 3500);
+      setQuickAddInitialBarcode(lookupTerm);
+      setTimeout(() => setLastScannedFeedback(null), 4500);
     }
   };
   /* Scale / Loose Weight & Liquid Volume Calculator Confirmation */
@@ -649,13 +796,14 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
     setEditingQtyItem(null);
     playBeep();
   };
-  // Fast O(1) in-cart lookup map to avoid scanning cart repeatedly
+  // Fast O(1) in-cart lookup map to avoid scanning cart repeatedly.
+  // Per-product totals are in stock (base) units, so a Carton line counts as e.g. 24 pieces.
   const inCartMap = React.useMemo(() => {
     const map: Record<string, number> = {};
     for (const item of cart) {
       const key = `${item.productId}__${item.variantLabel || ''}`;
       map[key] = (map[key] || 0) + item.quantity;
-      map[item.productId] = (map[item.productId] || 0) + item.quantity;
+      map[item.productId] = (map[item.productId] || 0) + cartLineBaseQty(item);
     }
     return map;
   }, [cart]);
@@ -687,15 +835,19 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
       }
     }
 
-    const unitPrice = customUnitPrice !== undefined ? customUnitPrice : product.price;
+    // Products with a wholesale unit (Carton) are added as retail pieces at the piece price;
+    // the cart line can then be switched to Carton.
+    const conv = !variantLabel && customUnitPrice === undefined ? getUnitConversion(product) : null;
+    const unitPrice = customUnitPrice !== undefined ? customUnitPrice : conv ? conv.retailPrice : product.price;
     setCart((prev) => {
       const existsIndex = prev.findIndex(
         (item) => item.productId === product.id && item.variantLabel === variantLabel
       );
       if (existsIndex > -1) {
-        const existingQty = prev[existsIndex].quantity;
-        if (!isFood && !variantLabel && product.openingStock !== undefined && product.openingStock !== null) {
-          if (existingQty + qty > product.openingStock) {
+        const lineFactor = prev[existsIndex].unitFactor || 1;
+        if (!isFood && (!variantLabel || isPackLine(prev[existsIndex])) && product.openingStock !== undefined && product.openingStock !== null) {
+          const inCartBase = prev.filter((i) => i.productId === product.id).reduce((s, i) => s + cartLineBaseQty(i), 0);
+          if (inCartBase + qty * lineFactor > product.openingStock) {
             playErrorBeep();
             return prev;
           }
@@ -716,7 +868,8 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
           costPrice: product.costPrice,
           batchNumber: product.batchNumber,
           expiryDate: product.expiryDate,
-          unitLabel: product.unit,
+          unitLabel: conv ? conv.retail : product.unit,
+          ...(conv ? { selectedUnit: 'secondary' } : {}),
           notes,
           imageUrl: product.imageUrl,
         },
@@ -724,6 +877,68 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
     });
     playBeep();
   }, []);
+  /**
+   * Add a product in one of its selling units: the base unit ('secondary') or a pack key from
+   * getUnitConversion().units ('primary' for a single wholesale unit, 'pack:<UNIT>' for a level).
+   */
+  const addDualUnitToCart = React.useCallback((
+    product: Product,
+    unitKey: string,
+    qty = 1
+  ): boolean => {
+    const conv = getUnitConversion(product);
+    if (!conv) {
+      addToCart(product, qty);
+      return true;
+    }
+    const sellUnit = conv.units.find((u) => u.key === unitKey) || conv.units[0];
+    const isPack = sellUnit.key !== BASE_UNIT_KEY;
+    const isFood = product.module === 'fastfood';
+    const unitPrice = sellUnit.price;
+    const unitLabel = sellUnit.unit;
+    const unitFactor = sellUnit.factor;
+    const variantLabel = isPack ? sellUnit.unit : undefined;
+    const addedBaseQty = qty * unitFactor;
+
+    if (!isFood && product.openingStock !== null && product.openingStock !== undefined) {
+      const inCartBase = cart.filter((i) => i.productId === product.id).reduce((s, i) => s + cartLineBaseQty(i), 0);
+      if (inCartBase + addedBaseQty > product.openingStock) {
+        playErrorBeep();
+        return false;
+      }
+    }
+
+    setCart((prev) => {
+      const existsIndex = prev.findIndex(
+        (item) => item.productId === product.id && item.variantLabel === variantLabel
+      );
+      if (existsIndex > -1) {
+        return prev.map((item, idx) =>
+          idx === existsIndex ? { ...item, quantity: item.quantity + qty } : item
+        );
+      }
+      return [
+        ...prev,
+        {
+          productId: product.id,
+          name: product.name,
+          nameUrdu: product.nameUrdu,
+          unitPrice,
+          quantity: qty,
+          variantLabel,
+          costPrice: product.costPrice,
+          batchNumber: product.batchNumber,
+          expiryDate: product.expiryDate,
+          unitLabel,
+          selectedUnit: sellUnit.key,
+          unitFactor: isPack ? unitFactor : undefined,
+          imageUrl: product.imageUrl,
+        },
+      ];
+    });
+    playBeep();
+    return true;
+  }, [cart, addToCart]);
   const removeFromCart = React.useCallback((productId: string, variantLabel?: string) => {
     setCart((prev) =>
       prev.filter((item) => !(item.productId === productId && item.variantLabel === variantLabel))
@@ -736,8 +951,10 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
       if (!item) return prev;
       if (delta > 0) {
         const prod = products.find((p) => p.id === productId);
-        if (prod && prod.openingStock !== null && prod.openingStock !== undefined && !variantLabel) {
-          if (item.quantity + delta > prod.openingStock) {
+        const tracksStock = prod && prod.openingStock !== null && prod.openingStock !== undefined;
+        if (tracksStock && (!variantLabel || isPackLine(item))) {
+          const inCartBase = prev.filter((i) => i.productId === productId).reduce((s, i) => s + cartLineBaseQty(i), 0);
+          if (inCartBase + delta * (item.unitFactor || 1) > (prod!.openingStock as number)) {
             playErrorBeep();
             return prev;
           }
@@ -751,6 +968,46 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
     });
     playBeep();
   }, [products]);
+  /**
+   * Switch a cart line between the retail piece and the wholesale unit (e.g. Carton).
+   * Carton lines are priced at the product's Selling Price, piece lines at the Retail Piece
+   * Price; stock is always checked and deducted in pieces.
+   */
+  const switchCartLineUnit = React.useCallback((productId: string, variantLabel: string | undefined, to: string) => {
+    const prod = products.find((p) => p.id === productId);
+    const conv = getUnitConversion(prod);
+    if (!prod || !conv) return;
+    const target = conv.units.find((u) => u.key === to);
+    if (!target) return;
+    setCart((prev) => {
+      const line = prev.find((i) => i.productId === productId && i.variantLabel === variantLabel);
+      if (!line || (line.selectedUnit || BASE_UNIT_KEY) === target.key) return prev;
+      const isPack = target.key !== BASE_UNIT_KEY;
+      const next: CartLine = {
+        ...line,
+        variantLabel: isPack ? target.unit : undefined,
+        selectedUnit: target.key,
+        unitFactor: isPack ? target.factor : undefined,
+        unitPrice: target.price,
+        unitLabel: target.unit,
+      };
+      const others = prev.filter((i) => i !== line);
+      const merged = others.find((i) => i.productId === productId && i.variantLabel === next.variantLabel);
+      const result = merged
+        ? others.map((i) => (i === merged ? { ...i, quantity: i.quantity + next.quantity } : i))
+        : prev.map((i) => (i === line ? next : i));
+      if (prod.openingStock !== null && prod.openingStock !== undefined) {
+        const totalBase = result.filter((i) => i.productId === productId).reduce((s, i) => s + cartLineBaseQty(i), 0);
+        if (totalBase > prod.openingStock) {
+          playErrorBeep();
+          return prev;
+        }
+      }
+      return result;
+    });
+    playBeep();
+  }, [products]);
+
   /* Hold / Park Order (Queue Management) */
   const handleParkOrder = () => {
     if (cart.length === 0) return;
@@ -872,8 +1129,47 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
     setDiscountInput(val > 0 ? String(val) : '');
   };
   /* Checkout Mutation */
+  // Use the customer's advance for this quotation's bill (split: advance from khata, rest cash)
+  React.useEffect(() => {
+    if (!pendingAdvanceKhataId || cart.length === 0 || !(total > 0)) return;
+    const khataId = pendingAdvanceKhataId;
+    setPendingAdvanceKhataId(null);
+    void (async () => {
+      const acct = await offlineDb.khatas.get(khataId);
+      const available = Math.max(0, -Number(acct?.currentDebt || 0));
+      if (!(available > 0)) return;
+      const use = Math.round(Math.min(available, total) * 100) / 100;
+      setSelectedKhataId(khataId);
+      if (use >= total) {
+        setPaymentMode('khata');
+      } else {
+        setPaymentMode('split');
+        setSplitKhataAmount(use);
+        setSplitOnlineAmount('');
+        setSplitCashAmount(Math.round((total - use) * 100) / 100);
+      }
+      notifySuccess(`Advance PKR ${use.toLocaleString()} applied from the customer's khata`);
+    })();
+  }, [pendingAdvanceKhataId, cart.length, total]);
+
   const { mutate: checkout, isPending } = useMutation({
     mutationFn: async () => {
+      // Udhaar must fit the customer's credit limit (latest balance from the local ledger)
+      const khataDebit = paymentMode === 'khata' ? total : paymentMode === 'split' ? Number(splitKhataAmount) || 0 : 0;
+      if (khataDebit > 0) {
+        const account = selectedKhataId ? await offlineDb.khatas.get(selectedKhataId) : undefined;
+        const problem = creditLimitProblem(account, khataDebit);
+        if (problem) throw new Error(problem);
+      }
+
+      const quoteForSale = linkedQuotation;
+      if (quoteForSale) {
+        const q = (await posApi.fetchQuotations()).find((x) => x.id === quoteForSale.id);
+        if (q?.status === 'converted') {
+          setLinkedQuotation(null);
+          throw new Error(`Quotation ${q.quoteNumber} was already sold (order #${q.convertedOrderId}).`);
+        }
+      }
       const hasCustomCust = selectedCustomer.name && selectedCustomer.name !== 'Guest';
       let assignedCustomerName: string | undefined;
       let assignedOrderType: 'dine-in' | 'takeaway' | 'delivery' | 'khata' = orderType;
@@ -912,6 +1208,12 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
         totalAmount: total,
         customerName: assignedCustomerName,
         customerPhone: customerPhone.trim() || undefined,
+        // The account this sale belongs to: the khata it is charged to, else the picked / matched customer
+        customerId:
+          (khataDebit > 0 ? selectedKhataId : undefined) ||
+          (selectedCustomer?.id && selectedCustomer.name.toLowerCase() !== 'guest' ? selectedCustomer.id : undefined) ||
+          (matchedCustomer as any)?.id ||
+          undefined,
         paymentMode,
         splitPayments:
           paymentMode === 'split'
@@ -928,6 +1230,50 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
       };
       await posApi.saveOrder(order);
 
+      // The quotation behind this cart is now a sale
+      if (quoteForSale) {
+        try {
+          // Only the quotation lines actually in this cart, at the quantity sold now
+          const sold = new Map<number, number>();
+          for (const l of cart) {
+            if (l.quoteLineIndex === undefined || l.quoteLineIndex === null) continue;
+            sold.set(l.quoteLineIndex, (sold.get(l.quoteLineIndex) || 0) + Number(l.quantity || 0));
+          }
+          if (sold.size > 0) {
+            await posApi.markQuotationConverted(
+              quoteForSale.id,
+              order.id,
+              Array.from(sold, ([lineIndex, qty]) => ({ lineIndex, qty }))
+            );
+          }
+        } catch (e: any) {
+          notifyWarning('Quotation not updated', e?.message || String(e));
+        }
+      }
+
+      // Tell the cashier when this sale left an item low or out of stock
+      try {
+        const soldByProduct = new Map<string, number>();
+        for (const l of order.lines) soldByProduct.set(l.productId, (soldByProduct.get(l.productId) || 0) + cartLineBaseQty(l));
+        const warnings: string[] = [];
+        soldByProduct.forEach((sold, pid) => {
+          const prod = products.find((p) => p.id === pid);
+          if (!prod || prod.openingStock === null || prod.openingStock === undefined) return;
+          const before = Number(prod.openingStock) || 0;
+          const after = Math.max(0, Math.round((before - sold) * 1000) / 1000);
+          const statusBefore = getStockStatus({ openingStock: before, minThreshold: prod.minThreshold });
+          const statusAfter = getStockStatus({ openingStock: after, minThreshold: prod.minThreshold });
+          if (statusAfter !== statusBefore && (statusAfter === 'low' || statusAfter === 'out')) {
+            warnings.push(statusAfter === 'out' ? `${prod.name}: out of stock` : `${prod.name}: only ${after} left`);
+          }
+        });
+        if (warnings.length > 0) {
+          notifyWarning('Stock running low', warnings.slice(0, 3).join(' · ') + (warnings.length > 3 ? ` (+${warnings.length - 3} more)` : ''));
+        }
+      } catch {
+        /* never block checkout on a warning */
+      }
+
       // If payment is via Khata or Split Khata, add debit transaction to customer ledger offline-first
       if (
         (paymentMode === 'khata' || (paymentMode === 'split' && (Number(splitKhataAmount) || 0) > 0)) &&
@@ -942,6 +1288,7 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
               amount: debitAmt,
               paymentMethod: 'credit',
               description: `POS Bill #${order.id.slice(-6)} (${cart.length} items)`,
+              orderId: order.id,
             });
           } catch (e) {
             console.error('[Khata] Failed to record credit transaction:', e);
@@ -950,6 +1297,9 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
       }
 
       return order;
+    },
+    onError: (err: any) => {
+      notifyWarning('Sale not completed', err?.message || String(err));
     },
     onSuccess: (savedOrder) => {
       queryClient.invalidateQueries({ queryKey: ['orders'] });
@@ -998,13 +1348,15 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
             ? (isUrduLang ? `ٹوکن نمبر: #${currentToken || 1}` : isBilingualLang ? `Token / ٹوکن: #${currentToken || 1}` : `TOKEN: #${currentToken || 1}`)
             : (isUrduLang ? 'ڈیلیوری (DELIVERY)' : isBilingualLang ? 'Delivery / ڈیلیوری' : 'DELIVERY');
 
-        void printCustomerReceipt(savedOrder, {
-          tableOrToken,
-          storeSettings: freshSettings,
-          paymentMode: savedOrder.paymentMode || paymentMode,
-          tenderedAmount: typeof tenderedAmount === 'number' ? tenderedAmount : undefined,
-          language: currentLang,
-        });
+        if (freshSettings?.autoPrintOnSale !== false) {
+          void printCustomerReceipt(savedOrder, {
+            tableOrToken,
+            storeSettings: freshSettings,
+            paymentMode: savedOrder.paymentMode || paymentMode,
+            tenderedAmount: typeof tenderedAmount === 'number' ? tenderedAmount : undefined,
+            language: currentLang,
+          });
+        }
       } catch (printErr) {
         console.warn('[Auto-Print] Error during auto print on confirm:', printErr);
       }
@@ -1019,10 +1371,16 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
         activeEl?.tagName === 'TEXTAREA' ||
         activeEl?.tagName === 'SELECT';
 
-      if (e.key === 'F2') {
+      if (e.key === 'F1' || e.key === 'F2') {
         e.preventDefault();
         scannerInputRef.current?.focus();
         scannerInputRef.current?.select();
+        return;
+      }
+
+      if (e.key === 'F3') {
+        e.preventDefault();
+        openQuickAdd();
         return;
       }
 
@@ -1037,6 +1395,12 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
         if (cart.length > 0 && !isPending && !(paymentMode === 'khata' && !selectedKhataId)) {
           checkout();
         }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setShowRecentBillsModal((prev) => !prev);
         return;
       }
 
@@ -1096,6 +1460,8 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
     setLastOrder,
     showReceiptModal,
     setShowReceiptModal,
+    showRecentBillsModal,
+    setShowRecentBillsModal,
     showA4Invoice,
     setShowA4Invoice,
     paymentMode,
@@ -1146,6 +1512,8 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
     setWeightCalcMode,
     targetRupees,
     setTargetRupees,
+    dualUnitProduct,
+    setDualUnitProduct,
     editingQtyItem,
     setEditingQtyItem,
     customQtyInput,
@@ -1194,8 +1562,11 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
     handleApplyCustomQty,
     inCartMap,
     addToCart,
+    addDualUnitToCart,
     removeFromCart,
     updateCartQty,
+    switchCartLineUnit,
+    getUnitConversion,
     handleParkOrder,
     handleResumeParkedOrder,
     handleDiscardParkedOrder,
@@ -1207,9 +1578,127 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
     handleClearDiscount,
     handleApplyPreset,
     checkout,
+    isQuickAddOpen,
+    setIsQuickAddOpen,
+    quickAddInitialBarcode,
+    setQuickAddInitialBarcode,
+    openQuickAdd,
+    closeQuickAdd,
     isPending,
     featured,
   };
 }
 
 export type PosCounterState = ReturnType<typeof usePosCounter>;
+
+/**
+ * Wholesale ↔ retail unit setup of a product (e.g. 1 Carton = 24 Pieces), or null.
+ * Selling Price is the wholesale (Carton) price; Retail Piece Price is the per-piece price
+ * (falls back to Selling Price ÷ rate). Products with sizes/variants are not converted.
+ */
+export function getUnitConversion(p?: Product | null): UnitConversion | null {
+  if (!p || (p.variants && p.variants.length > 0)) return null;
+  const levels = getPackLevels(p);
+  if (!levels.length) return null;
+  const retail = p.secondaryUnit || p.unit || 'PCS';
+
+  // Several pack levels (Carton → Box → Strip → Tablet): the base unit sells at the retail
+  // price, each pack at its own price or the retail price × the units it holds.
+  if (levels[0].key !== LEGACY_PACK_KEY) {
+    const basePrice = Number(p.price) || 0;
+    const secPrice = Number(p.secondaryPrice) || 0;
+    const retailPrice = secPrice > 0 ? (basePrice > 0 ? Math.min(secPrice, basePrice) : secPrice) : basePrice;
+    const packs: SellUnit[] = levels
+      .slice()
+      .reverse()
+      .map((l) => ({ key: l.key, unit: l.unit, factor: l.factor, price: l.price ?? Math.round(retailPrice * l.factor * 100) / 100 }));
+    const largest = packs[packs.length - 1];
+    return {
+      rate: largest.factor,
+      wholesale: largest.unit,
+      retail,
+      wholesalePrice: largest.price,
+      retailPrice,
+      units: [{ key: BASE_UNIT_KEY, unit: retail, factor: 1, price: retailPrice }, ...packs],
+    };
+  }
+
+  const rate = levels[0].factor;
+  const primaryUnit = levels[0].unit;
+  const basePrice = Number(p.price) || 0;
+  const secPrice = Number(p.secondaryPrice) || 0;
+
+  let retailPrice = 0;
+  let wholesalePrice = 0;
+
+  if (secPrice > 0 && basePrice > secPrice) {
+    // basePrice was entered as Wholesale Box price (e.g. 50), secPrice is Retail Piece price (e.g. 5)
+    wholesalePrice = basePrice;
+    retailPrice = secPrice;
+  } else if (secPrice > 0 && secPrice > basePrice) {
+    // secPrice was entered as Wholesale Box price (e.g. 50), basePrice is Retail Piece price (e.g. 5)
+    wholesalePrice = secPrice;
+    retailPrice = basePrice;
+  } else if (secPrice > 0 && secPrice === basePrice) {
+    // Both entered as piece price:
+    retailPrice = secPrice;
+    wholesalePrice = Math.round(secPrice * rate * 100) / 100;
+  } else {
+    // Single price provided (basePrice):
+    // If unit matches wholesale unit (e.g. Box), basePrice is for Box:
+    const isWholesaleBase = p.unit && p.unit.trim().toLowerCase() === primaryUnit.trim().toLowerCase();
+    if (isWholesaleBase) {
+      wholesalePrice = basePrice;
+      retailPrice = Math.round((basePrice / rate) * 100) / 100;
+    } else {
+      // Otherwise in standard POS (like Med2 PCS with price 5), basePrice is retail piece price:
+      retailPrice = basePrice;
+      wholesalePrice = Math.round(basePrice * rate * 100) / 100;
+    }
+  }
+
+  return {
+    rate,
+    wholesale: primaryUnit,
+    retail,
+    wholesalePrice,
+    retailPrice,
+    units: [
+      { key: BASE_UNIT_KEY, unit: retail, factor: 1, price: retailPrice },
+      { key: LEGACY_PACK_KEY, unit: primaryUnit, factor: rate, price: wholesalePrice },
+    ],
+  };
+}
+
+/** A unit a product can be sold in: the base unit or one of its packs. */
+export interface SellUnit {
+  /** Goes into the line's selectedUnit: 'secondary' (base), 'primary' (single wholesale unit) or 'pack:<UNIT>' */
+  key: string;
+  unit: string;
+  /** Base units in one of this unit */
+  factor: number;
+  price: number;
+}
+
+export interface UnitConversion {
+  /** Largest pack: base units in it, its name and price */
+  rate: number;
+  wholesale: string;
+  wholesalePrice: number;
+  /** Base unit name and price */
+  retail: string;
+  retailPrice: number;
+  /** Every unit it sells in, base unit first, then packs smallest to largest */
+  units: SellUnit[];
+}
+
+/** True when a line is in a pack unit (Carton, Box…) rather than the base unit. */
+export function isPackLine(line: Pick<CartLine, 'selectedUnit'>): boolean {
+  return !!line.selectedUnit && line.selectedUnit !== BASE_UNIT_KEY;
+}
+
+/** Stock (base) units a cart line will deduct. */
+export function cartLineBaseQty(line: Pick<CartLine, 'quantity' | 'unitFactor' | 'selectedUnit'>): number {
+  const factor = isPackLine(line) ? Number(line.unitFactor || 1) : 1;
+  return Math.round(Number(line.quantity || 0) * factor * 1000) / 1000;
+}

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, shell, ipcMain, nativeTheme } from 'electron';
+import { app, BrowserWindow, shell, ipcMain, nativeTheme, powerMonitor } from 'electron';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { release } from 'node:os';
@@ -76,6 +76,11 @@ ipcMain.on('window:set-theme', (event, mode: unknown) => {
   if (win && IS_WINDOWS) win.setTitleBarOverlay(titleBarOverlayFor(mode));
 });
 
+// App icon for the window / taskbar. resources/ sits next to out/ both in dev
+// (project root) and in the packaged app (inside app.asar), so resolving it
+// from the app path works in both. Windows prefers the multi-size .ico.
+const APP_ICON = join(app.getAppPath(), 'resources', IS_WINDOWS ? 'icon.ico' : 'icon.png');
+
 function createWindow(): BrowserWindow {
   const chromeFlags = [IS_WINDOWS ? 'titlebar' : '', SUPPORTS_MICA ? 'mica' : ''].filter(Boolean).join(',');
 
@@ -87,6 +92,7 @@ function createWindow(): BrowserWindow {
     show: false,
     autoHideMenuBar: true,
     title: 'Omnipos',
+    icon: APP_ICON,
     ...(IS_WINDOWS
       ? { titleBarStyle: 'hidden' as const, titleBarOverlay: titleBarOverlayFor('dark') }
       : {}),
@@ -170,6 +176,13 @@ app.whenReady().then(async () => {
 
     // 4. Create Main Desktop Window
     createWindow();
+
+    // 5. Tell the app when the computer sleeps or is locked, so Stock In / Stock Out lock again
+    const sendSystemLock = (reason: 'suspend' | 'lock-screen') => {
+      for (const win of BrowserWindow.getAllWindows()) win.webContents.send('app:system-lock', reason);
+    };
+    powerMonitor.on('suspend', () => sendSystemLock('suspend'));
+    powerMonitor.on('lock-screen', () => sendSystemLock('lock-screen'));
   } catch (err) {
     console.error('[Omnipos] Failed to initialize application:', err);
   }

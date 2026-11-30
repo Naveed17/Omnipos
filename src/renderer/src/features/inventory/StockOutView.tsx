@@ -36,33 +36,52 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { resolveApiUrl, posApi } from '@/lib/api';
+import { resolveApiUrl, posApi, round3 } from '@/lib/api';
 import { StockMovement, Product, Category } from '@shared/types';
+import { getPackLevels } from '@shared/packUnits';
 import { uid, formatPKR } from '@/lib/utils';
 import { ProductAutocomplete } from '@/components/common/ProductAutocomplete';
 import { TablePageSkeleton } from '@/components/skeletons/PageSkeletons';
+import { Pager, usePaged } from '@/components/common/Pager';
 import { CustomInput, CustomSelect } from '@/components/ui';
 import { useLicense } from '@/features/auth/LicenseModulesContext';
 import { useAppToast, useConfirmDialog } from '../../context/AppNotificationContext';
+import { useAuth } from '@/features/auth/AuthContext';
+import { vendorStorage } from './vendorStorage';
+import { printDebitNote } from '@/lib/debitNotePrint';
 
-const STOCK_OUT_REASONS = [
-  { value: 'Kitchen Usage', label: 'Kitchen Usage / Consumption' },
-  { value: 'Damage / Broken', label: 'Damage / Broken' },
-  { value: 'Expired Goods', label: 'Expired Goods' },
-  { value: 'Audit Adjustment', label: 'Audit Adjustment / Physical Discrepancy' },
-  { value: 'Theft / Lost', label: 'Theft / Unaccounted Lost' },
-  { value: 'Staff Meal', label: 'Staff Meal / Sampling' },
-  { value: 'Other Reason', label: 'Other Reason' },
-];
+import {
+  RETURN_TO_VENDOR,
+  PRODUCT_RECALL,
+  RETURN_SUB_REASONS,
+  reasonBusinessFor,
+  reasonOptions,
+  reasonInfo,
+  defaultReasonFor,
+  valueLabelFor,
+  reasonColor,
+} from './stockOutReasons';
+
+/** True when this entry sent goods back to a vendor who was credited for them. */
+const creditsVendor = (reason?: string | null, vendorName?: string | null) => !!reasonInfo(reason).vendor && !!vendorName;
+
+/** Value credited back to the vendor for a purchase-return movement. */
+const returnValue = (m: { quantity?: number; unitCost?: number | null }) =>
+  Math.round((Number(m.quantity) || 0) * (Number(m.unitCost) || 0) * 100) / 100;
 
 const stockOutSchema = z.object({
   module: z.enum(['fastfood', 'minimart']).default('fastfood'),
   selectedProductId: z.string().optional(),
   productName: z.string().min(1, 'Please select or enter an item name'),
   reason: z.string().min(1, 'Please select a reason'),
-  quantity: z.coerce.number().min(1, 'Qty must be at least 1 unit'),
+  quantity: z.coerce.number().positive('Qty must be more than 0'),
   unitCost: z.coerce.number().min(0, 'Unit cost cannot be negative').optional(),
   note: z.string().optional(),
+  vendorName: z.string().optional(),
+  // 'base' (stock unit) or a pack level key from getPackLevels ('primary', 'pack:BOX'…)
+  deductUnit: z.string().optional(),
+  returnReason: z.string().optional(),
+  batchNumber: z.string().optional(),
 });
 
 type StockOutFormData = z.infer<typeof stockOutSchema>;
@@ -71,7 +90,7 @@ const editOutSchema = z.object({
   id: z.string(),
   productName: z.string().min(1, 'Product name is required'),
   reason: z.string().min(1, 'Please select a reason'),
-  quantity: z.coerce.number().min(1, 'Qty must be at least 1'),
+  quantity: z.coerce.number().positive('Qty must be more than 0'),
   unitCost: z.coerce.number().min(0).optional(),
   note: z.string().optional(),
 });
@@ -85,6 +104,9 @@ export function StockOutView(): React.JSX.Element {
   const queryClient = useQueryClient();
   const { notifySuccess, notifyError } = useAppToast();
   const confirmModal = useConfirmDialog();
+  // Editing / reversing stock entries needs the "Stock Corrections" permission
+  const { hasPermission } = useAuth();
+  const canAdjust = hasPermission('stock_adjust');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
@@ -118,9 +140,12 @@ export function StockOutView(): React.JSX.Element {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [tableCategoryFilter, setTableCategoryFilter] = useState<string>('all');
 
-  const { can } = useLicense();
+  const { can, businessProfiles = [] } = useLicense();
   const hasFastFood = can('fastfood');
   const hasOmnimart = can('omnimart');
+  // Which reasons apply: kitchen (food), pharmacy licence, or general retail
+  const businessFor = (module?: string) => reasonBusinessFor(module, businessProfiles);
+  const isPharmacy = businessProfiles.includes('pharmacy');
 
   // Filter tab for stock deductions (All, Kitchen Consumption, Retail Damage/Expiry)
   const [outflowTab, setOutflowTab] = useState<'all' | 'fastfood' | 'minimart'>(() => {
@@ -135,12 +160,26 @@ export function StockOutView(): React.JSX.Element {
       module: hasFastFood ? 'fastfood' : 'minimart',
       selectedProductId: '',
       productName: '',
-      reason: hasFastFood ? 'Kitchen Usage' : 'Damage / Broken',
+      reason: defaultReasonFor(reasonBusinessFor(hasFastFood ? 'fastfood' : 'minimart', businessProfiles)),
       quantity: 1,
       unitCost: 0,
       note: '',
     },
   });
+
+  // Open batches of the selected product (for expiry / recall deductions)
+  const watchedProductId = form.watch('selectedProductId');
+  const { data: productBatches = [] } = useQuery<{ id: string; batchNumber: string | null; expiryDate: string | null; remaining: number }[]>({
+    queryKey: ['stock-batches', watchedProductId],
+    queryFn: () => posApi.fetchStockBatches(watchedProductId || ''),
+    enabled: !!watchedProductId,
+  });
+  const batchOptions = productBatches
+    .filter((b) => b.remaining > 0 && (b.batchNumber || b.expiryDate))
+    .map((b) => ({
+      value: b.batchNumber || b.expiryDate || b.id,
+      label: `${b.batchNumber || 'No batch no.'}${b.expiryDate ? ` · exp ${b.expiryDate}` : ''} · ${b.remaining} left`,
+    }));
 
   const editForm = useForm<EditOutFormData>({
     resolver: zodResolver(editOutSchema) as any,
@@ -163,18 +202,102 @@ export function StockOutView(): React.JSX.Element {
   const editTotalLossValue = editWatchedQty * editWatchedCost;
 
   // Mutation to Save Stock Out Entry: Offline-First
+  /** Pack levels of a product (e.g. Carton / Box / Strip over Tablet), when it has any. */
+  const getPackOptions = (productId?: string) => {
+    const p = allProducts.find((x) => x.id === productId);
+    const levels = getPackLevels(p);
+    if (!p || !levels.length) return null;
+    return { levels, base: p.secondaryUnit || p.unit || 'PCS' };
+  };
+  /** Conversion for the chosen deduct unit (e.g. 1 Box = 100 Tablets), or null for the base unit. */
+  const getConversion = (productId?: string, unitKey?: string) => {
+    const opts = getPackOptions(productId);
+    const level = opts && unitKey && unitKey !== 'base' ? opts.levels.find((l) => l.key === unitKey) : undefined;
+    if (!opts || !level) return null;
+    return { rate: level.factor, wholesale: level.unit, base: opts.base };
+  };
+
+  /** Current tracked stock for a product, or null when the product does not track stock. */
+  const getTrackedStock = (productId?: string, productName?: string): { name: string; stock: number } | null => {
+    const prod = allProducts.find(
+      (p) => (productId && p.id === productId) || (!!productName && p.name.toLowerCase() === productName.toLowerCase())
+    );
+    if (!prod || prod.openingStock === undefined || prod.openingStock === null) return null;
+    return { name: prod.name, stock: Number(prod.openingStock) || 0 };
+  };
+
   const saveMutation = useMutation({
     mutationFn: async (data: StockOutFormData) => {
-      await posApi.saveStockMovement({
+      const conv = getConversion(data.selectedProductId, data.deductUnit);
+      const baseQty = round3(data.quantity * (conv ? conv.rate : 1));
+      // unit cost is entered per the chosen unit; store it per base unit
+      const typedBaseCost = conv && data.unitCost ? round3(Number(data.unitCost) / conv.rate) : data.unitCost;
+      const tracked = getTrackedStock(data.selectedProductId, data.productName);
+      if (tracked && baseQty > tracked.stock) {
+        throw new Error(`Only ${tracked.stock} unit(s) of "${tracked.name}" in stock — cannot deduct ${baseQty}.`);
+      }
+      const info = reasonInfo(data.reason);
+      if (info.requiresNote && !(data.note || '').trim()) {
+        throw new Error(`Add a note explaining the "${info.label}" deduction.`);
+      }
+      if (info.requiresBatch && batchOptions.length > 0 && !data.batchNumber) {
+        throw new Error('Select the batch being removed.');
+      }
+      const returnVendor = info.vendor && data.vendorName ? vendorStorage.findVendor({ name: data.vendorName }) : undefined;
+      if (info.vendor === 'required' && !returnVendor) {
+        throw new Error('Select the vendor this stock is being returned to.');
+      }
+      if (returnVendor && !(Number(data.unitCost) > 0)) {
+        throw new Error('Enter the unit cost so the vendor can be credited for the return.');
+      }
+      // A return is credited at the rate agreed with the supplier; every other deduction is valued
+      // at the stock's average cost (the backend fills it in), so losses can't be under- or over-stated.
+      const baseUnitCost = returnVendor ? typedBaseCost : null;
+      const saved = await posApi.saveStockMovement({
         module: data.module || 'fastfood',
         type: 'out',
         productId: data.selectedProductId || uid('prod_'),
         productName: data.productName,
-        quantity: data.quantity,
-        unitCost: data.unitCost ?? null,
+        quantity: baseQty,
+        unitCost: baseUnitCost ?? null,
         reason: data.reason,
-        referenceInvoice: data.note || '',
+        note: [
+          conv ? `Deducted: ${data.quantity} ${conv.wholesale} × ${conv.rate} = ${baseQty} ${conv.base}` : '',
+          info.vendor && data.returnReason ? `Return reason: ${data.returnReason}` : '',
+          data.batchNumber ? `Batch: ${data.batchNumber}` : '',
+          data.note || '',
+        ]
+          .filter(Boolean)
+          .join(' • '),
+        // The backend removes this batch first (then earliest expiry)
+        ...(data.batchNumber ? { batchNumber: data.batchNumber } : {}),
+        // The backend credits this supplier in the same transaction as the stock
+        ...(returnVendor ? { vendorName: returnVendor.name, vendorId: returnVendor.id } : {}),
       });
+      if (returnVendor && saved) {
+        void vendorStorage.syncWithServer();
+        // Hand the supplier a debit note for what went back
+        if (/^DN-/.test(saved.referenceInvoice || '')) {
+          const ok = await confirmModal({
+            title: `Debit note ${saved.referenceInvoice}`,
+            message: `${data.productName} × ${baseQty} returned to ${returnVendor.name}. Print the debit note for the supplier?`,
+            confirmLabel: 'Print debit note',
+          });
+          if (ok) {
+            const product = allProducts.find((p) => p.id === data.selectedProductId);
+            printDebitNote({
+              number: saved.referenceInvoice!,
+              vendorName: returnVendor.name,
+              date: saved.date,
+              reason: info.label,
+              returnReason: data.returnReason || undefined,
+              note: data.note || undefined,
+              createdBy: saved.createdBy,
+              lines: [{ name: data.productName, quantity: baseQty, unit: product?.unit, batch: data.batchNumber || null, rate: Number(saved.unitCost) || 0 }],
+            });
+          }
+        }
+      }
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['stock-movements'] });
@@ -189,10 +312,14 @@ export function StockOutView(): React.JSX.Element {
         module: form.getValues('module') || 'fastfood',
         selectedProductId: '',
         productName: '',
-        reason: form.getValues('module') === 'fastfood' ? 'Kitchen Usage' : 'Damage / Broken',
+        reason: defaultReasonFor(businessFor(form.getValues('module'))),
         quantity: 1,
         unitCost: 0,
         note: '',
+        vendorName: '',
+        deductUnit: 'base',
+        returnReason: '',
+        batchNumber: '',
       });
     },
     onError: (err: any) => {
@@ -203,13 +330,52 @@ export function StockOutView(): React.JSX.Element {
   // Mutation to Update Stock Out Entry via Right Drawer
   const updateMutation = useMutation({
     mutationFn: async (data: EditOutFormData) => {
+      // Only the extra quantity beyond the original deduction needs to be available
+      const prevQty = editingMovement?.id === data.id ? Number(editingMovement.quantity || 0) : 0;
+      const extra = data.quantity - prevQty;
+      const tracked = getTrackedStock(editingMovement?.productId, data.productName);
+      if (tracked && extra > tracked.stock) {
+        throw new Error(`Only ${tracked.stock} more unit(s) of "${tracked.name}" available — cannot increase deduction by ${extra}.`);
+      }
+      const prev = editingMovement?.id === data.id ? editingMovement : null;
+      if (reasonInfo(data.reason).requiresNote && !(data.note || '').trim()) {
+        throw new Error(`Add a note explaining the "${reasonInfo(data.reason).label}" deduction.`);
+      }
+      const wasReturn = creditsVendor(prev?.reason, prev?.vendorName);
+      const returnVendor = vendorStorage.findVendor({ name: prev?.vendorName || undefined });
+      const isReturn = !!reasonInfo(data.reason).vendor && !!returnVendor;
+      if (reasonInfo(data.reason).vendor === 'required' && !returnVendor) {
+        throw new Error('Purchase returns can only be edited when the original entry has a vendor. Reverse it and record the return again.');
+      }
+
       await posApi.updateStockMovement(data.id, {
         productName: data.productName,
         quantity: data.quantity,
-        unitCost: data.unitCost ?? null,
+        // Only a return's rate is editable; a loss keeps the average cost it was recorded at
+        ...(isReturn ? { unitCost: data.unitCost ?? null } : {}),
         reason: data.reason,
         note: data.note || '',
       });
+      if (prev?.vendorId) {
+        void vendorStorage.syncWithServer();
+        return;
+      }
+
+      // Older return (credit posted by this screen): keep the vendor credit in step here
+      if (returnVendor && (wasReturn || isReturn)) {
+        const prevCredit = wasReturn && prev ? returnValue(prev) : 0;
+        const nextCredit = isReturn ? returnValue({ quantity: data.quantity, unitCost: data.unitCost }) : 0;
+        const delta = nextCredit - prevCredit;
+        if (delta !== 0) {
+          vendorStorage.recordTransaction(
+            returnVendor.id,
+            'ADJUSTMENT',
+            -delta,
+            `Purchase return edited: ${data.productName} (${prevCredit.toLocaleString()} → ${nextCredit.toLocaleString()})`,
+            'return'
+          );
+        }
+      }
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['stock-movements'] });
@@ -231,7 +397,25 @@ export function StockOutView(): React.JSX.Element {
   // Mutation to Delete Stock Out Entry
   const deleteMutation = useMutation({
     mutationFn: async (id: string) => {
-      await posApi.deleteStockMovement(id);
+      const target = movements.find((m) => m.id === id);
+      await posApi.reverseStockMovement(id);
+
+      // Deleting a purchase return takes the vendor credit back (the backend does it for new ones)
+      if (target?.vendorId) {
+        void vendorStorage.syncWithServer();
+      } else if (target && creditsVendor(target.reason, target.vendorName)) {
+        const vendor = vendorStorage.findVendor({ name: target.vendorName || undefined });
+        const value = returnValue(target);
+        if (vendor && value > 0) {
+          vendorStorage.recordTransaction(
+            vendor.id,
+            'ADJUSTMENT',
+            value,
+            `Purchase return reversed: ${target.productName} × ${target.quantity}`,
+            'return'
+          );
+        }
+      }
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['stock-movements'] });
@@ -271,6 +455,27 @@ export function StockOutView(): React.JSX.Element {
   };
 
   const handleOpenPrint = (mov: StockMovement) => {
+    if (/^DN-/.test(mov.referenceInvoice || '')) {
+      const lines = movements.filter((m) => m.referenceInvoice === mov.referenceInvoice && m.type === 'out' && !m.reversalOf);
+      const ok = printDebitNote({
+        number: mov.referenceInvoice!,
+        vendorName: mov.vendorName || 'Supplier',
+        date: mov.date,
+        reason: reasonInfo(mov.reason).label,
+        createdBy: mov.createdBy,
+        note: mov.note || undefined,
+        lines: lines.map((m) => ({
+          name: m.productName,
+          quantity: Number(m.quantity) || 0,
+          unit: allProducts.find((p) => p.id === m.productId)?.unit,
+          batch: m.batchNumber || null,
+          expiry: m.expiryDate || null,
+          rate: Number(m.unitCost) || 0,
+        })),
+      });
+      if (!ok) notifyError('Allow pop-ups to print the debit note.');
+      return;
+    }
     setPrintingMovement(mov);
     setIsPrintModalOpen(true);
   };
@@ -281,9 +486,9 @@ export function StockOutView(): React.JSX.Element {
 
   const handleDelete = async (id: string) => {
     const ok = await confirmModal({
-      title: 'Delete Stock Out Entry',
-      message: 'Are you sure you want to delete this stock out deduction record? Stock counts will adjust accordingly.',
-      confirmLabel: 'Delete Record',
+      title: 'Reverse Stock Out Entry',
+      message: 'This posts an opposite "Reversal" entry and puts the quantity back into stock. The original entry stays in the ledger for audit.',
+      confirmLabel: 'Reverse Entry',
       intent: 'danger',
     });
     if (ok) {
@@ -294,9 +499,9 @@ export function StockOutView(): React.JSX.Element {
   const handleBatchDelete = async () => {
     if (selectedIds.length === 0) return;
     const ok = await confirmModal({
-      title: 'Delete Selected Records',
-      message: `Are you sure you want to delete ${selectedIds.length} selected stock out records?`,
-      confirmLabel: 'Delete Selected',
+      title: 'Reverse Selected Records',
+      message: `Post reversal entries for ${selectedIds.length} selected stock out records? The originals stay in the ledger.`,
+      confirmLabel: 'Reverse Selected',
       intent: 'danger',
     });
     if (ok) {
@@ -310,6 +515,10 @@ export function StockOutView(): React.JSX.Element {
   // Only Outflow Movements (filtered by licensed modules)
   const stockOutMovements = movements.filter((m) => {
     if (m.type !== 'out') return false;
+    // Reversed entries and reversal entries are audit history: shown in the Stock Movement Ledger
+    if (m.reversedAt || m.reversalOf) return false;
+    // POS sales are logged in the Stock Movement Ledger; this page is for manual deductions only
+    if (m.reason === 'POS Sale') return false;
     if (!hasFastFood && m.module === 'fastfood') return false;
     if (!hasOmnimart && m.module !== 'fastfood') return false;
     return true;
@@ -338,6 +547,18 @@ export function StockOutView(): React.JSX.Element {
     return matchesSearch;
   });
 
+  const {
+    pageItems: pagedStockOut,
+    page,
+    setPage,
+    pageCount,
+    total,
+    from,
+    to,
+    pageSize,
+    setPageSize,
+  } = usePaged(filteredMovements, 25, `${searchQuery}|${outflowTab}|${tableCategoryFilter}`);
+
   const isAllSelected = filteredMovements.length > 0 && selectedIds.length === filteredMovements.length;
 
   const toggleSelectAll = () => {
@@ -352,13 +573,7 @@ export function StockOutView(): React.JSX.Element {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
   };
 
-  const getReasonColor = (reason?: string): 'danger' | 'warning' | 'important' | 'informative' => {
-    const r = (reason || '').toLowerCase();
-    if (r.includes('damage') || r.includes('theft')) return 'danger';
-    if (r.includes('expired')) return 'important';
-    if (r.includes('kitchen')) return 'warning';
-    return 'informative';
-  };
+  const getReasonColor = (reason?: string) => reasonColor(reason);
 
   if (isLoading && movements.length === 0) {
     return <TablePageSkeleton title="Stock Out" hasMetrics={false} />;
@@ -382,7 +597,7 @@ export function StockOutView(): React.JSX.Element {
                   type="button"
                   onClick={() => {
                     form.setValue('module', 'fastfood');
-                    form.setValue('reason', 'Kitchen Usage');
+                    form.setValue('reason', defaultReasonFor(businessFor('fastfood')));
                   }}
                   className={mergeClasses(styles.scopeBtn, form.watch('module') === 'fastfood' && styles.scopeBtnActive)}
                 >
@@ -393,12 +608,12 @@ export function StockOutView(): React.JSX.Element {
                   type="button"
                   onClick={() => {
                     form.setValue('module', 'minimart');
-                    form.setValue('reason', 'Damage / Broken');
+                    form.setValue('reason', defaultReasonFor(businessFor('minimart')));
                   }}
                   className={mergeClasses(styles.scopeBtn, form.watch('module') !== 'fastfood' && styles.scopeBtnActive)}
                 >
                   <ShoppingBag24Regular className={styles.icon14Neutral} />
-                  <span>Retail Mini Mart Goods</span>
+                  <span>{isPharmacy ? 'Pharmacy Goods' : 'Retail Mini Mart Goods'}</span>
                 </button>
               </div>
             </div>
@@ -409,7 +624,7 @@ export function StockOutView(): React.JSX.Element {
               </span>
               <span className={styles.scopeSingleChip}>
                 {hasFastFood ? <Food24Regular className={styles.icon14Red} /> : <ShoppingBag24Regular className={styles.icon14Blue} />}
-                <span>{hasFastFood ? 'Kitchen Consumption & Waste' : 'Retail Mini Mart Goods'}</span>
+                <span>{hasFastFood ? 'Kitchen Consumption & Waste' : isPharmacy ? 'Pharmacy Goods' : 'Retail Mini Mart Goods'}</span>
               </span>
             </div>
           )}
@@ -426,12 +641,15 @@ export function StockOutView(): React.JSX.Element {
                   <CustomSelect
                     label="DEDUCTION REASON *"
                     required
-                    value={field.value || 'Kitchen Usage'}
-                    options={STOCK_OUT_REASONS}
+                    value={field.value || defaultReasonFor(businessFor(form.watch('module')))}
+                    options={reasonOptions(businessFor(form.watch('module')), field.value)}
                     onChange={(val) => field.onChange(val)}
                   />
                 )}
               />
+              <span className={styles.fieldLabel} style={{ display: 'block', marginTop: 4, fontWeight: 400, textTransform: 'none' }}>
+                Count doesn&rsquo;t match the system? Use <strong>Stock count</strong> (top right) — it can add or remove.
+              </span>
             </div>
 
             <div>
@@ -467,11 +685,8 @@ export function StockOutView(): React.JSX.Element {
                         if (prod.category && selectedCategory === 'all') {
                           setSelectedCategory(prod.category);
                         }
-                        if (prod.costPrice !== undefined && prod.costPrice !== null) {
-                          form.setValue('unitCost', prod.costPrice);
-                        } else if (prod.price) {
-                          form.setValue('unitCost', prod.price);
-                        }
+                        // Average purchase cost (never the retail price)
+                        form.setValue('unitCost', Number(prod.costPrice) > 0 ? Number(prod.costPrice) : 0);
                       } else {
                         form.setValue('selectedProductId', '');
                       }
@@ -491,9 +706,12 @@ export function StockOutView(): React.JSX.Element {
                 name="quantity"
                 render={({ field }) => (
                   <CustomInput
-                    label="QTY TO DEDUCT *"
+                    label={getConversion(form.watch('selectedProductId'), form.watch('deductUnit'))
+                      ? `QTY (${getConversion(form.watch('selectedProductId'), form.watch('deductUnit'))!.wholesale}) *`
+                      : 'QTY TO DEDUCT *'}
                     required
                     type="number"
+                    step="any"
                     placeholder="1"
                     value={field.value !== undefined ? String(field.value) : ''}
                     onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
@@ -509,8 +727,17 @@ export function StockOutView(): React.JSX.Element {
                 name="unitCost"
                 render={({ field }) => (
                   <CustomInput
-                    label="UNIT COST (PKR)"
+                    label={
+                      !reasonInfo(form.watch('reason')).vendor
+                        ? 'AVERAGE COST (PKR)'
+                        : getConversion(form.watch('selectedProductId'), form.watch('deductUnit'))
+                          ? `RETURN RATE / ${getConversion(form.watch('selectedProductId'), form.watch('deductUnit'))!.wholesale.toUpperCase()} (PKR)`
+                          : 'RETURN RATE (PKR)'
+                    }
+                    title={!reasonInfo(form.watch('reason')).vendor ? 'Losses are valued at the stock\'s average cost' : undefined}
+                    disabled={!reasonInfo(form.watch('reason')).vendor}
                     type="number"
+                    step="any"
                     placeholder="0"
                     value={field.value !== undefined ? String(field.value) : ''}
                     onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
@@ -520,22 +747,42 @@ export function StockOutView(): React.JSX.Element {
             </div>
 
             <div>
-              <Controller
-                control={form.control}
-                name="note"
-                render={({ field }) => (
-                  <CustomInput
-                    label="DISPOSAL / AUDIT NOTE"
-                    placeholder="e.g. Broken in fridge, expired batch..."
-                    value={field.value || ''}
-                    onChange={field.onChange}
-                  />
-                )}
-              />
+              {reasonInfo(form.watch('reason')).vendor ? (
+                <Controller
+                  control={form.control}
+                  name="vendorName"
+                  render={({ field }) => (
+                    <CustomSelect
+                      label={reasonInfo(form.watch('reason')).vendor === 'required' ? 'RETURN TO VENDOR *' : 'CREDIT FROM VENDOR (OPTIONAL)'}
+                      required={reasonInfo(form.watch('reason')).vendor === 'required'}
+                      placeholder="Select vendor..."
+                      value={field.value || ''}
+                      options={vendorStorage.getVendors().map((v) => ({
+                        value: v.name,
+                        label: `${v.name} (Payable: PKR ${vendorStorage.getBalance(v).toLocaleString()})`,
+                      }))}
+                      onChange={(val) => field.onChange(val)}
+                    />
+                  )}
+                />
+              ) : (
+                <Controller
+                  control={form.control}
+                  name="note"
+                  render={({ field }) => (
+                    <CustomInput
+                      label={reasonInfo(form.watch('reason')).requiresNote ? 'NOTE *' : 'NOTE (OPTIONAL)'}
+                      placeholder="e.g. Broken in fridge, expired batch..."
+                      value={field.value || ''}
+                      onChange={field.onChange}
+                    />
+                  )}
+                />
+              )}
             </div>
 
             <div>
-              <label className={styles.fieldLabel}>ESTIMATED LOSS (PKR)</label>
+              <label className={styles.fieldLabel}>{valueLabelFor(form.watch('reason'))}</label>
               <div className={styles.lineTotalBox}>
                 <span className={styles.lineTotalValue}>Rs. {totalLossValue.toLocaleString()}</span>
               </div>
@@ -553,6 +800,104 @@ export function StockOutView(): React.JSX.Element {
               </Button>
             </div>
           </div>
+
+          {/* Reason details: why it goes back, which batch, and the note when the vendor uses its slot */}
+          {(() => {
+            const info = reasonInfo(form.watch('reason'));
+            const showBatch = info.requiresBatch || (batchOptions.length > 0 && info.value === 'Damage / Broken');
+            if (!info.vendor && !showBatch) return null;
+            return (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12, marginTop: 12 }}>
+                {info.value === RETURN_TO_VENDOR && (
+                  <Controller
+                    control={form.control}
+                    name="returnReason"
+                    render={({ field }) => (
+                      <CustomSelect
+                        label="RETURN REASON"
+                        placeholder="Why is it going back?"
+                        value={field.value || ''}
+                        options={RETURN_SUB_REASONS.map((r) => ({ value: r, label: r }))}
+                        onChange={(val) => field.onChange(val)}
+                      />
+                    )}
+                  />
+                )}
+                {showBatch &&
+                  (batchOptions.length > 0 ? (
+                    <Controller
+                      control={form.control}
+                      name="batchNumber"
+                      render={({ field }) => (
+                        <CustomSelect
+                          label={info.requiresBatch ? 'BATCH *' : 'BATCH (OPTIONAL)'}
+                          placeholder="Select batch..."
+                          value={field.value || ''}
+                          options={batchOptions}
+                          onChange={(val) => field.onChange(val)}
+                        />
+                      )}
+                    />
+                  ) : (
+                    <Controller
+                      control={form.control}
+                      name="batchNumber"
+                      render={({ field }) => (
+                        <CustomInput
+                          label="BATCH NO (OPTIONAL)"
+                          placeholder="No tracked batches for this item"
+                          value={field.value || ''}
+                          onChange={field.onChange}
+                        />
+                      )}
+                    />
+                  ))}
+                {info.vendor && (
+                  <Controller
+                    control={form.control}
+                    name="note"
+                    render={({ field }) => (
+                      <CustomInput label="NOTE (OPTIONAL)" placeholder="e.g. Rep name, supplier's return ref..." value={field.value || ''} onChange={field.onChange} />
+                    )}
+                  />
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Deduct in wholesale or base unit (only for products with a conversion) */}
+          {(() => {
+            const opts = getPackOptions(form.watch('selectedProductId'));
+            if (!opts) return null;
+            const conv = getConversion(form.watch('selectedProductId'), form.watch('deductUnit'));
+            return (
+              <div style={{ maxWidth: 320, marginTop: 12 }}>
+                <Controller
+                  control={form.control}
+                  name="deductUnit"
+                  render={({ field }) => (
+                    <CustomSelect
+                      label="DEDUCT IN"
+                      value={field.value || 'base'}
+                      options={[
+                        { value: 'base', label: `${opts.base} (stock unit)` },
+                        ...opts.levels
+                          .slice()
+                          .reverse()
+                          .map((l) => ({ value: l.key, label: `${l.unit} (1 = ${l.factor} ${opts.base})` })),
+                      ]}
+                      onChange={(val) => field.onChange(val || 'base')}
+                    />
+                  )}
+                />
+                {conv && (
+                  <span className={styles.fieldLabel} style={{ display: 'block', marginTop: 4 }}>
+                    = {round3((Number(form.watch('quantity')) || 0) * conv.rate)} {conv.base} out of stock
+                  </span>
+                )}
+              </div>
+            );
+          })()}
         </form>
       </div>
 
@@ -639,13 +984,14 @@ export function StockOutView(): React.JSX.Element {
                 size="small"
                 icon={<Delete20Regular />}
                 onClick={handleBatchDelete}
+                disabled={!canAdjust}
                 className={styles.deleteDangerBtn}
               >
-                Delete Selected ({selectedIds.length})
+                Reverse Selected ({selectedIds.length})
               </Button>
             )}
             <Caption1 className={styles.totalRecords}>
-              Total {filteredMovements.length} Stock Out Records
+              Showing {from}–{to} of {total} Stock Out Records
             </Caption1>
           </div>
         </div>
@@ -675,7 +1021,7 @@ export function StockOutView(): React.JSX.Element {
                   </td>
                 </tr>
               ) : (
-                filteredMovements.map((mov) => {
+                pagedStockOut.map((mov) => {
                   const isChecked = selectedIds.includes(mov.id);
                   const dt = new Date(mov.date);
                   const totalLine = (mov.unitCost || 0) * (mov.quantity || 0);
@@ -712,7 +1058,7 @@ export function StockOutView(): React.JSX.Element {
                       </td>
                       <td className={styles.td}>
                         <span className={styles.reasonText}>
-                          {mov.reason || 'Deduction'}
+                          {reasonInfo(mov.reason).label}
                         </span>
                       </td>
                       <td className={styles.td}>
@@ -733,25 +1079,29 @@ export function StockOutView(): React.JSX.Element {
                             aria-label="Print Deduction Slip"
                           />
 
-                          <Button
-                            appearance="subtle"
-                            size="small"
-                            icon={<Edit20Regular className={styles.iconRed} />}
-                            onClick={() => handleOpenEdit(mov)}
-                            className={styles.actionBtnEdit}
-                            title="Edit Deduction (Right Drawer)"
-                            aria-label="Edit Deduction (Right Drawer)"
-                          />
+                          {canAdjust && (
+                            <>
+                              <Button
+                                appearance="subtle"
+                                size="small"
+                                icon={<Edit20Regular className={styles.iconRed} />}
+                                onClick={() => handleOpenEdit(mov)}
+                                className={styles.actionBtnEdit}
+                                title="Edit Deduction (Right Drawer)"
+                                aria-label="Edit Deduction (Right Drawer)"
+                              />
 
-                          <Button
-                            appearance="subtle"
-                            size="small"
-                            icon={<Delete20Regular className={styles.iconRed} />}
-                            onClick={() => handleDelete(mov.id)}
-                            className={styles.actionBtnDelete}
-                            title="Delete Record"
-                            aria-label="Delete Record"
-                          />
+                              <Button
+                                appearance="subtle"
+                                size="small"
+                                icon={<Delete20Regular className={styles.iconRed} />}
+                                onClick={() => handleDelete(mov.id)}
+                                className={styles.actionBtnDelete}
+                                title="Reverse Entry"
+                                aria-label="Reverse Entry"
+                              />
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -760,6 +1110,21 @@ export function StockOutView(): React.JSX.Element {
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Pagination Bar */}
+        <div style={{ padding: '4px 12px', borderTop: `1px solid ${tokens.colorNeutralStroke2}`, backgroundColor: tokens.colorNeutralBackground1 }}>
+          <Pager
+            page={page}
+            pageCount={pageCount}
+            setPage={setPage}
+            total={total}
+            from={from}
+            to={to}
+            pageSize={pageSize}
+            onPageSizeChange={setPageSize}
+            noun="records"
+          />
         </div>
       </div>
 
@@ -819,8 +1184,8 @@ export function StockOutView(): React.JSX.Element {
                     <CustomSelect
                       label="Deduction Reason Category"
                       required
-                      value={field.value || 'Kitchen Usage'}
-                      options={STOCK_OUT_REASONS}
+                      value={field.value || defaultReasonFor(businessFor(editingMovement?.module))}
+                      options={reasonOptions(businessFor(editingMovement?.module), field.value)}
                       onChange={(val) => field.onChange(val)}
                     />
                   )}
@@ -838,6 +1203,7 @@ export function StockOutView(): React.JSX.Element {
                         label="Quantity Deducted"
                         required
                         type="number"
+                        step="any"
                         placeholder="1"
                         value={field.value !== undefined ? String(field.value) : ''}
                         onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
@@ -863,8 +1229,9 @@ export function StockOutView(): React.JSX.Element {
                 </div>
               </div>
 
-              {/* Estimated Loss Display */}
+              {/* Value display (loss / cost / vendor credit, by reason) */}
               <div>
+                <label className={styles.fieldLabel}>{valueLabelFor(editForm.watch('reason'))}</label>
                 <div className={styles.lineTotalBox}>
                   <span className={styles.lineTotalValue}>Rs. {editTotalLossValue.toLocaleString()}</span>
                 </div>
@@ -877,7 +1244,7 @@ export function StockOutView(): React.JSX.Element {
                   name="note"
                   render={({ field }) => (
                     <CustomInput
-                      label="Disposal / Audit Remarks"
+                      label={reasonInfo(editForm.watch('reason')).requiresNote ? 'Note *' : 'Note (optional)'}
                       placeholder="e.g. Broken in fridge, expired batch..."
                       value={field.value || ''}
                       onChange={field.onChange}

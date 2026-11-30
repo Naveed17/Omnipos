@@ -42,6 +42,9 @@ export interface LocalKhataTx {
   balanceAfter?: number;
   description?: string;
   paymentMethod?: string;
+  orderId?: string;
+  /** Set on a correction entry: the entry it cancels */
+  reversalOf?: string;
   createdAt: string;
   synced?: 0 | 1;
 }
@@ -54,6 +57,7 @@ export interface LocalExpense {
   vendorName?: string;
   description?: string;
   date: string;
+  createdBy?: string;
   synced: 0 | 1;
 }
 

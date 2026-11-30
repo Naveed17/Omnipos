@@ -1,3 +1,6 @@
+import type { PackUnit } from './packUnits';
+export type { PackUnit };
+
 export type ModuleKey = "fastfood" | "minimart";
 
 export interface Product {
@@ -20,6 +23,9 @@ export interface Product {
   secondaryUnit?: string; // e.g. "Piece" / "Pouch"
   conversionRate?: number; // e.g. 1 Carton = 24 Pieces
   secondaryPrice?: number; // Retail selling price per secondary unit (PKR)
+  /** Pack levels above the base unit, e.g. Box = 100 Tablet (JSON string straight from the DB) */
+  packUnits?: PackUnit[] | string;
+  genericName?: string; // Formula / Generic / Salt name (Pharmacy)
   trackBatchExpiry?: boolean;
   batchNumber?: string;
   mfgDate?: string;
@@ -35,8 +41,17 @@ export interface Product {
   imageUrl?: string;
   hasVariants?: boolean;
   variants?: ProductVariant[]; // e.g. Small/Medium/Large or Sizes S/M/L
+  recipe?: RecipeLine[] | string; // ingredients consumed per unit sold (string when straight from the DB)
   createdAt: string;
   updatedAt: string;
+}
+
+/** One ingredient of a menu item's recipe (bill of materials). */
+export interface RecipeLine {
+  ingredientId: string;
+  ingredientName?: string;
+  quantity: number; // ingredient stock units used per 1 unit sold
+  variantLabel?: string; // only for this size/variant; omitted = every variant
 }
 
 export interface ProductVariant {
@@ -54,10 +69,17 @@ export interface CartLine {
   name: string;
   nameUrdu?: string;
   unitPrice: number;
+  /** Quotation line: discount on this line only, in percent */
+  discountPercent?: number;
+  /** Quotation line: units already sold through the POS */
+  soldQty?: number;
+  /** POS cart line loaded from a quotation: index of that quotation line */
+  quoteLineIndex?: number;
   quantity: number;
   variantLabel?: string;
-  selectedUnit?: string; // 'primary' | 'secondary'
+  selectedUnit?: string; // 'primary' (wholesale, e.g. Carton) | 'secondary' (retail piece)
   unitLabel?: string; // 'Box' | 'Pcs'
+  unitFactor?: number; // stock (base) units per 1 quantity of this line, e.g. 24 for a Carton
   costPrice?: number; // captured at sale time for accurate COGS
   batchNumber?: string;
   expiryDate?: string;
@@ -80,6 +102,8 @@ export interface Order {
   lines: CartLine[];
   discountPercent: number;
   customerName?: string;
+  /** Khata / customer account this sale belongs to */
+  customerId?: string;
   customerPhone?: string;
   paymentMode?: 'cash' | 'card' | 'khata' | 'split' | string;
   splitPayments?: SplitPaymentBreakdown;
@@ -89,25 +113,34 @@ export interface Order {
   refundedAmount?: number;
   tokenNo?: number | string;
   tableNo?: string;
+  /** Cashier (signed-in user) who made the sale */
+  createdBy?: string;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface ReturnedLineItem {
+  /** Index of the line on the invoice; lets the backend check what is still returnable */
+  lineIndex?: number;
   productId: string;
   name: string;
   quantity: number;
   unitPrice: number;
   variantLabel?: string;
+  selectedUnit?: string; // 'primary' when the line was sold in the wholesale unit
 }
 
 export interface OrderRefund {
   id: string;
   orderId: string;
   customerName?: string;
+  /** CN-<year>-<seq>, given by the backend */
+  creditNoteNo?: string;
   refundAmount: number;
   paymentMode: 'cash' | 'khata' | 'card' | string;
   reason?: string;
+  /** Ledger account credited when paymentMode is khata */
+  khataId?: string;
   items: ReturnedLineItem[] | string;
   createdAt: string;
 }
@@ -128,8 +161,16 @@ export interface Quotation {
   validUntil: string;
   notes?: string;
   terms?: string;
-  status: 'draft' | 'sent' | 'converted' | 'expired';
+  status: 'draft' | 'sent' | 'accepted' | 'rejected' | 'revised' | 'partial' | 'converted' | 'expired';
+  /** Advance taken against this quotation, held as credit on the customer's khata */
+  advanceAmount?: number;
+  advanceKhataId?: string;
+  /** POS sales of this quotation (partial or full) */
+  sales?: { orderId: string; at: string; lines: { lineIndex: number; qty: number }[] }[];
+  /** Quotation this one revises (set on QT-…-R1, R2…) */
+  revisionOf?: string;
   convertedOrderId?: string;
+  convertedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -151,6 +192,14 @@ export interface StockMovement {
   note?: string;
   referenceInvoice?: string;
   vendorName?: string;
+  /** Supplier whose payable a receipt was posted to (posted by the backend with the stock) */
+  vendorId?: string | null;
+  createdBy?: string | null; // user who recorded the entry
+  reversalOf?: string | null; // set on a reversal entry: the id it reverses
+  reversedAt?: string | null; // set on an entry that has been reversed
+  reversedBy?: string | null;
+  correctionOf?: string | null; // set on a corrected entry: the id it replaces
+  variantAllocations?: Record<string, number> | string | null; // size/variant split, e.g. { S: 2, M: 3 }
   date: string;
 }
 
@@ -160,8 +209,14 @@ export interface PurchaseBillLine {
   productName: string;
   variantId?: string;
   variantLabel?: string;
-  quantity: number;
-  unitCost: number;
+  quantity: number; // in the line's unit (see unitMode)
+  /** 'base', 'wholesale' (the largest pack, older bills) or a pack level key ('pack:BOX'): quantity / cost are per that unit */
+  unitMode?: 'base' | 'wholesale' | string;
+  /** Name of the pack unit the line was received in (e.g. "BOX"), for printing */
+  unitName?: string;
+  unitCost: number; // per the line's unit
+  /** Free units from the supplier (e.g. 10 + 1), in the line's unit; stocked at no extra cost */
+  bonusQty?: number;
   retailPrice?: number;
   batchNumber?: string;
   expiryDate?: string;
@@ -179,11 +234,14 @@ export interface PurchaseBill {
   subtotal: number;
   discountAmount?: number;
   taxAmount?: number;
+  /** Freight / other charges on the delivery */
+  freightAmount?: number;
   grandTotal: number;
   paidAmount: number;
   paymentMode: 'cash' | 'bank' | 'khata' | 'split';
   paymentStatus: 'paid' | 'partial' | 'unpaid';
   notes?: string;
+  createdBy?: string; // user who recorded the bill
   createdAt: string;
   updatedAt: string;
 }

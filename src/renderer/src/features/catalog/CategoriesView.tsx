@@ -8,11 +8,16 @@ import {
   Caption1,
   Dialog,
   DialogSurface,
+  DialogBody,
+  DialogTitle,
+  DialogContent,
+  DialogActions,
   mergeClasses,
 } from '@fluentui/react-components';
 import {
   Add20Regular,
   Delete20Regular,
+  Edit20Regular,
   Food24Regular,
   BuildingRetail24Regular,
   Dismiss16Regular,
@@ -49,6 +54,7 @@ import {
   CATEGORY_PROFILES,
   detectCategoryProfile,
   getFilteredProfileOptions,
+  resolveStoreModules,
   type ProfileOption,
 } from '@/lib/categoryProfiles';
 import { CustomInput, CustomSelect } from '@/components/ui';
@@ -80,6 +86,10 @@ import {
   getAccentIconStyle,
   getAccentBadgeStyle,
 } from './categories.styles';
+import {
+  CategoryUnitsVariantsPicker,
+  getDefaultCategoryUnitsAndSizes,
+} from './CategoryUnitsVariantsPicker';
 
 function renderProfileIcon(iconName: string, size = 18, color?: string) {
   const props = { size, color, strokeWidth: 2 };
@@ -102,11 +112,25 @@ function renderProfileIcon(iconName: string, size = 18, color?: string) {
 export function CategoriesView(): React.JSX.Element {
   const styles = useCategoriesStyles();
   const queryClient = useQueryClient();
-  const { notifySuccess, notifyError } = useAppToast();
+  const { notifySuccess, notifyError, notifyWarning } = useAppToast();
+  // Rename / edit units & variants / delete-with-move
+  const [renameCat, setRenameCat] = useState<Category | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [editUnits, setEditUnits] = useState<string[]>(['PCS']);
+  const [editSizes, setEditSizes] = useState<string[]>([]);
+  const [draftUnits, setDraftUnits] = useState<string[]>(['PCS']);
+  const [draftSizes, setDraftSizes] = useState<string[]>([]);
+  const [deletingCat, setDeletingCat] = useState<Category | null>(null);
+  const [moveTarget, setMoveTarget] = useState('');
+  const [isBusy, setIsBusy] = useState(false);
   const confirmModal = useConfirmDialog();
   const { can, businessProfiles = ['standard', 'food'], refreshModules } = useLicense();
   const hasFastFood = can('fastfood');
   const hasOmnimart = can('omnimart');
+  const storeMod = React.useMemo(
+    () => resolveStoreModules(hasFastFood, hasOmnimart, businessProfiles),
+    [hasFastFood, hasOmnimart, businessProfiles],
+  );
 
   useEffect(() => {
     void refreshModules();
@@ -114,7 +138,13 @@ export function CategoriesView(): React.JSX.Element {
 
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isCustomName, setIsCustomName] = useState(false);
-  const [targetModule, setTargetModule] = useState<ModuleKey>(hasFastFood ? 'fastfood' : 'minimart');
+  const [targetModule, setTargetModule] = useState<ModuleKey>(storeMod.defaultModule);
+
+  useEffect(() => {
+    if (!isDialogOpen) {
+      setTargetModule(storeMod.defaultModule);
+    }
+  }, [storeMod.defaultModule, isDialogOpen]);
   const [boardModule, setBoardModule] = useState<ModuleKey | null>(null);
 
   const { data: categories = [], isLoading: isLoadingCategories } = useQuery<Category[]>({
@@ -140,14 +170,13 @@ export function CategoriesView(): React.JSX.Element {
 
   const createCategoryMutation = useMutation({
     mutationFn: async (data: CategoryFormData) => {
-      const pConfig = CATEGORY_PROFILES[data.profile] || CATEGORY_PROFILES.standard;
       const newCat: Category = {
         id: uid('cat_'),
         module: data.module,
         name: data.name.trim(),
         profile: data.profile,
-        suggestedSizes: pConfig.suggestedSizes,
-        suggestedUnits: pConfig.suggestedUnits,
+        suggestedSizes: draftSizes,
+        suggestedUnits: draftUnits.length > 0 ? draftUnits : ['PCS'],
       };
       return await posApi.saveCategory(newCat);
     },
@@ -190,19 +219,18 @@ export function CategoriesView(): React.JSX.Element {
   }, [watchedCategoryModule, businessProfiles]);
 
   const watchedCategoryProfile = categoryForm.watch('profile') || (watchedCategoryModule === 'fastfood' ? 'food' : 'standard');
+  const watchedCategoryName = categoryForm.watch('name') || '';
   const currentProfileConfig = CATEGORY_PROFILES[watchedCategoryProfile as CategoryProfile] || CATEGORY_PROFILES.standard;
 
-  // Target Store Module options - strictly Food and Mart only
-  const moduleOptions = React.useMemo(() => {
-    const opts = [
-      ...(hasFastFood ? [{ value: 'fastfood', label: 'Food' }] : []),
-      ...(hasOmnimart ? [{ value: 'minimart', label: 'Mart' }] : []),
-    ];
-    return opts.length > 0 ? opts : [
-      { value: 'fastfood', label: 'Food' },
-      { value: 'minimart', label: 'Mart' },
-    ];
-  }, [hasFastFood, hasOmnimart]);
+  useEffect(() => {
+    if (!isDialogOpen) return;
+    const defaults = getDefaultCategoryUnitsAndSizes(watchedCategoryName, watchedCategoryProfile as CategoryProfile);
+    setDraftUnits(defaults.units);
+    setDraftSizes(defaults.sizes);
+  }, [isDialogOpen, watchedCategoryName, watchedCategoryProfile]);
+
+  // Target Store Module options derived strictly from active license modules & businessProfiles
+  const moduleOptions = storeMod.moduleOptions;
 
   const existingCategoryNames = React.useMemo(() => {
     return new Set(categories.filter((c) => c.module === watchedCategoryModule).map((c) => c.name.toLowerCase().trim()));
@@ -229,7 +257,7 @@ export function CategoriesView(): React.JSX.Element {
   }, [defaultTemplates, watchedCategoryProfile, existingCategoryNames]);
 
   const handleOpenDialog = (module?: ModuleKey) => {
-    const selectedModule: ModuleKey = module || (hasFastFood ? 'fastfood' : 'minimart');
+    const selectedModule: ModuleKey = module || storeMod.defaultModule;
     const available = getFilteredProfileOptions(selectedModule, businessProfiles);
     const selectedProfile: CategoryProfile =
       available[0]?.value || (selectedModule === 'fastfood' ? 'food' : 'standard');
@@ -262,7 +290,92 @@ export function CategoriesView(): React.JSX.Element {
   }, [isDialogOpen, defaultCategoryOptions, categoryForm, isCustomName]);
 
   const onCategorySubmit = (data: CategoryFormData) => {
+    const dup = categories.find((c) => c.module === data.module && c.name.trim().toLowerCase() === data.name.trim().toLowerCase());
+    if (dup) {
+      notifyWarning(`A category named "${dup.name}" already exists.`);
+      return;
+    }
     createCategoryMutation.mutate(data);
+  };
+
+  // Items are filed by category name; count only this department's items
+  const countFor = (cat: Category) => products.filter((p) => p.category === cat.name && (p.module || 'minimart') === cat.module).length;
+
+  const refreshAll = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['categories'] });
+    await queryClient.invalidateQueries({ queryKey: ['products'] });
+    await queryClient.refetchQueries({ queryKey: ['categories'] });
+    await queryClient.refetchQueries({ queryKey: ['products'] });
+  };
+
+  const requestDelete = async (cat: Category) => {
+    if (countFor(cat) > 0) {
+      setDeletingCat(cat);
+      setMoveTarget('');
+      return;
+    }
+    const ok = await confirmModal({
+      title: 'Delete category',
+      message: `Delete category "${cat.name}"? It has no items.`,
+      confirmLabel: 'Delete category',
+      intent: 'danger',
+    });
+    if (ok) deleteCategoryMutation.mutate(cat.id);
+  };
+
+  const confirmDeleteWithMove = async () => {
+    if (!deletingCat || !moveTarget) return;
+    setIsBusy(true);
+    try {
+      const { moved } = await posApi.deleteCategory(deletingCat.id, moveTarget);
+      await refreshAll();
+      notifySuccess(`"${deletingCat.name}" deleted. ${moved} item(s) moved to "${moveTarget}".`);
+      setDeletingCat(null);
+    } catch (err: any) {
+      notifyError(err?.message || 'Could not delete the category');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const openEditCategory = (cat: Category) => {
+    const activeProf = detectCategoryProfile(cat.name, cat.profile);
+    const defaults = getDefaultCategoryUnitsAndSizes(cat.name, activeProf);
+    setRenameCat(cat);
+    setRenameValue(cat.name);
+    setEditUnits(cat.suggestedUnits && cat.suggestedUnits.length > 0 ? [...cat.suggestedUnits] : defaults.units);
+    setEditSizes(cat.suggestedSizes !== undefined ? [...cat.suggestedSizes] : defaults.sizes);
+  };
+
+  const confirmRename = async () => {
+    if (!renameCat) return;
+    const name = renameValue.trim();
+    if (!name) {
+      setRenameCat(null);
+      return;
+    }
+    const dup = categories.find((c) => c.id !== renameCat.id && c.module === renameCat.module && c.name.trim().toLowerCase() === name.toLowerCase());
+    if (dup) {
+      notifyWarning(`A category named "${dup.name}" already exists.`);
+      return;
+    }
+    setIsBusy(true);
+    try {
+      const count = countFor(renameCat);
+      await posApi.saveCategory({
+        ...renameCat,
+        name,
+        suggestedUnits: editUnits.length > 0 ? editUnits : ['PCS'],
+        suggestedSizes: editSizes,
+      });
+      await refreshAll();
+      notifySuccess(`Category "${name}" updated${name !== renameCat.name && count ? `; ${count} item(s) moved with it` : ''}.`);
+      setRenameCat(null);
+    } catch (err: any) {
+      notifyError(err?.message || 'Could not update the category');
+    } finally {
+      setIsBusy(false);
+    }
   };
 
   if ((isLoadingCategories || isLoadingProducts) && categories.length === 0) {
@@ -298,7 +411,7 @@ export function CategoriesView(): React.JSX.Element {
       </div>
 
       {/* ── Fast Food Categories Section ──────────────────────── */}
-      {hasFastFood && (
+      {storeMod.allowFastFood && (
         <div className={styles.sectionBox}>
           <div className={styles.sectionTitle}>
             <Food24Regular className={styles.sectionIconRed} />
@@ -311,13 +424,15 @@ export function CategoriesView(): React.JSX.Element {
             >
               + Add Food Category
             </Button>
-            <Button size="small" appearance="subtle" icon={<GridKanban20Regular />} onClick={() => setBoardModule('fastfood')} title="Tile colour, icon and order on the POS screen">
-              POS board
-            </Button>
+            {hasFastFood && (
+              <Button size="small" appearance="subtle" icon={<GridKanban20Regular />} onClick={() => setBoardModule('fastfood')} title="Tile colour, icon and order on the POS screen">
+                POS board
+              </Button>
+            )}
           </div>
           <div className={styles.categoryGrid}>
             {fastFoodCategories.map((cat) => {
-              const count = products.filter((p) => p.category === cat.name).length;
+              const count = countFor(cat);
               const activeProfile = detectCategoryProfile(cat.name, cat.profile);
               const profileConfig = CATEGORY_PROFILES[activeProfile] || CATEGORY_PROFILES.standard;
 
@@ -345,24 +460,25 @@ export function CategoriesView(): React.JSX.Element {
                       </div>
                     </div>
                   </div>
-                  <Button
-                    size="small"
-                    appearance="subtle"
-                    className={styles.deleteActionBtn}
-                    icon={<Delete20Regular />}
-                    onClick={async () => {
-                      const ok = await confirmModal({
-                        title: 'Delete Category',
-                        message: `Delete category "${cat.name}"? Products in this category will remain.`,
-                        confirmLabel: 'Delete Category',
-                        intent: 'danger',
-                      });
-                      if (ok) {
-                        deleteCategoryMutation.mutate(cat.id);
-                      }
-                    }}
-                    title="Delete category"
-                  />
+                  <div style={{ display: 'flex', gap: 2 }}>
+                    <Button
+                      size="small"
+                      appearance="subtle"
+                      icon={<Edit20Regular />}
+                      onClick={() => openEditCategory(cat)}
+                      title="Edit category, units & variants"
+                      aria-label={`Edit ${cat.name}`}
+                    />
+                    <Button
+                      size="small"
+                      appearance="subtle"
+                      className={styles.deleteActionBtn}
+                      icon={<Delete20Regular />}
+                      onClick={() => requestDelete(cat)}
+                      title="Delete category"
+                      aria-label={`Delete ${cat.name}`}
+                    />
+                  </div>
                 </div>
               );
             })}
@@ -370,27 +486,29 @@ export function CategoriesView(): React.JSX.Element {
         </div>
       )}
 
-      {/* ── Omnimart Supermarket Categories Section ──────────── */}
-      {hasOmnimart && (
+      {/* ── Omnimart / Retail Categories Section ──────────────── */}
+      {storeMod.allowMinimart && (
         <div className={`${styles.sectionBox} ${styles.sectionBoxSpaced}`}>
           <div className={styles.sectionTitle}>
             <BuildingRetail24Regular className={styles.sectionIconRed} />
-            <span>Mart Categories ({omnimartCategories.length})</span>
+            <span>{storeMod.shortRetailLabel} Categories ({omnimartCategories.length})</span>
             <Button
               size="small"
               appearance="subtle"
               className={styles.sectionAddBtn}
               onClick={() => handleOpenDialog('minimart')}
             >
-              + Add Mart Category
+              + Add {storeMod.shortRetailLabel} Category
             </Button>
-            <Button size="small" appearance="subtle" icon={<GridKanban20Regular />} onClick={() => setBoardModule('minimart')} title="Tile colour, icon and order on the POS screen">
-              POS board
-            </Button>
+            {hasOmnimart && (
+              <Button size="small" appearance="subtle" icon={<GridKanban20Regular />} onClick={() => setBoardModule('minimart')} title="Tile colour, icon and order on the POS screen">
+                POS board
+              </Button>
+            )}
           </div>
           <div className={styles.categoryGrid}>
             {omnimartCategories.map((cat) => {
-              const count = products.filter((p) => p.category === cat.name).length;
+              const count = countFor(cat);
               const activeProfile = detectCategoryProfile(cat.name, cat.profile);
               const profileConfig = CATEGORY_PROFILES[activeProfile] || CATEGORY_PROFILES.standard;
 
@@ -418,24 +536,25 @@ export function CategoriesView(): React.JSX.Element {
                       </div>
                     </div>
                   </div>
-                  <Button
-                    size="small"
-                    appearance="subtle"
-                    className={styles.deleteActionBtn}
-                    icon={<Delete20Regular />}
-                    onClick={async () => {
-                      const ok = await confirmModal({
-                        title: 'Delete Category',
-                        message: `Delete category "${cat.name}"? Products in this category will remain.`,
-                        confirmLabel: 'Delete Category',
-                        intent: 'danger',
-                      });
-                      if (ok) {
-                        deleteCategoryMutation.mutate(cat.id);
-                      }
-                    }}
-                    title="Delete category"
-                  />
+                  <div style={{ display: 'flex', gap: 2 }}>
+                    <Button
+                      size="small"
+                      appearance="subtle"
+                      icon={<Edit20Regular />}
+                      onClick={() => openEditCategory(cat)}
+                      title="Edit category, units & variants"
+                      aria-label={`Edit ${cat.name}`}
+                    />
+                    <Button
+                      size="small"
+                      appearance="subtle"
+                      className={styles.deleteActionBtn}
+                      icon={<Delete20Regular />}
+                      onClick={() => requestDelete(cat)}
+                      title="Delete category"
+                      aria-label={`Delete ${cat.name}`}
+                    />
+                  </div>
                 </div>
               );
             })}
@@ -456,7 +575,7 @@ export function CategoriesView(): React.JSX.Element {
                 <div>
                   <div className={styles.dialogTitleText}>Create New Category</div>
                   <div className={styles.dialogSubtitleText}>
-                    Configure classification &amp; presets for {targetModule === 'fastfood' ? 'Food' : 'Mart'}
+                    Configure classification &amp; presets for {targetModule === 'fastfood' ? storeMod.fastfoodLabel : storeMod.minimartLabel}
                   </div>
                 </div>
               </div>
@@ -472,27 +591,29 @@ export function CategoriesView(): React.JSX.Element {
 
             {/* Form Fields with Floating Notch Labels */}
             <div className={styles.dialogFieldsContainer}>
-              {/* 1. Target Store Module */}
-              <Controller
-                control={categoryForm.control}
-                name="module"
-                render={({ field }) => (
-                  <CustomSelect
-                    label="Target Store Module"
-                    required
-                    value={field.value}
-                    options={moduleOptions}
-                    onChange={(val) => {
-                      const newMod = val as ModuleKey;
-                      field.onChange(newMod);
-                      setTargetModule(newMod);
-                      const available = getFilteredProfileOptions(newMod, businessProfiles);
-                      const defaultProf = available[0]?.value || (newMod === 'fastfood' ? 'food' : 'standard');
-                      categoryForm.setValue('profile', defaultProf);
-                    }}
-                  />
-                )}
-              />
+              {/* 1. Target Store Module (shown only when multiple modules are active) */}
+              {storeMod.hasMultipleModules && (
+                <Controller
+                  control={categoryForm.control}
+                  name="module"
+                  render={({ field }) => (
+                    <CustomSelect
+                      label="Target Store Module"
+                      required
+                      value={field.value}
+                      options={moduleOptions}
+                      onChange={(val) => {
+                        const newMod = val as ModuleKey;
+                        field.onChange(newMod);
+                        setTargetModule(newMod);
+                        const available = getFilteredProfileOptions(newMod, businessProfiles);
+                        const defaultProf = available[0]?.value || (newMod === 'fastfood' ? 'food' : 'standard');
+                        categoryForm.setValue('profile', defaultProf);
+                      }}
+                    />
+                  )}
+                />
+              )}
 
               {/* 2. Industry Profile */}
               <div>
@@ -561,7 +682,7 @@ export function CategoriesView(): React.JSX.Element {
                         label="Category Name"
                         required
                         autoFocus
-                        placeholder="e.g. Formal Shoes, Burgers..."
+                        placeholder="Enter category name..."
                         value={field.value}
                         onChange={(e) => field.onChange(e.target.value)}
                         error={categoryForm.formState.errors.name?.message}
@@ -586,35 +707,15 @@ export function CategoriesView(): React.JSX.Element {
                 )}
               </div>
 
-              {/* 4. Sab Se Neechay: Preset Units & Sizes preview */}
-              {currentProfileConfig && (
-                <div className={styles.presetInfoBox}>
-                  {currentProfileConfig.suggestedUnits && currentProfileConfig.suggestedUnits.length > 0 && (
-                    <div className={styles.presetChipRow}>
-                      <span className={styles.presetChipLabel}>Preset Units:</span>
-                      {currentProfileConfig.suggestedUnits.map((unit) => (
-                        <span
-                          key={unit}
-                          className={styles.presetUnitChip}
-                        >
-                          {unit}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  {currentProfileConfig.suggestedSizes && currentProfileConfig.suggestedSizes.length > 0 && (
-                    <div className={styles.presetChipRow}>
-                      <span className={styles.presetChipLabel}>Preset Sizes:</span>
-                      {currentProfileConfig.suggestedSizes.map((size) => (
-                        <span key={size} className={styles.presetUnitChip}>
-                          {size}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
+              {/* 4. Selectable Units & Variants for this Category */}
+              <CategoryUnitsVariantsPicker
+                selectedUnits={draftUnits}
+                onChangeUnits={setDraftUnits}
+                selectedSizes={draftSizes}
+                onChangeSizes={setDraftSizes}
+                profileSuggestedUnits={currentProfileConfig?.suggestedUnits || []}
+                profileSuggestedSizes={currentProfileConfig?.suggestedSizes || []}
+              />
             </div>
 
             {/* Modal Actions */}
@@ -639,6 +740,78 @@ export function CategoriesView(): React.JSX.Element {
           </form>
         </DialogSurface>
       </Dialog>
+      <Dialog open={!!renameCat} onOpenChange={(_, d) => !d.open && setRenameCat(null)}>
+        <DialogSurface style={{ maxWidth: 560, width: '94vw' }}>
+          <DialogBody>
+            <DialogTitle>Edit Category, Units &amp; Variants</DialogTitle>
+            <DialogContent style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div>
+                <CustomInput label="Category name" value={renameValue} onChange={(e) => setRenameValue(e.target.value)} autoFocus />
+                {renameCat && renameValue.trim() && renameValue.trim() !== renameCat.name && countFor(renameCat) > 0 && (
+                  <Caption1 style={{ display: 'block', marginTop: 6, color: tokens.colorNeutralForeground3 }}>
+                    Its {countFor(renameCat)} item(s) move to the new name.
+                  </Caption1>
+                )}
+              </div>
+              {renameCat && (() => {
+                const prof = detectCategoryProfile(renameCat.name, renameCat.profile);
+                const pConf = CATEGORY_PROFILES[prof] || CATEGORY_PROFILES.standard;
+                return (
+                  <CategoryUnitsVariantsPicker
+                    selectedUnits={editUnits}
+                    onChangeUnits={setEditUnits}
+                    selectedSizes={editSizes}
+                    onChangeSizes={setEditSizes}
+                    profileSuggestedUnits={pConf.suggestedUnits || []}
+                    profileSuggestedSizes={pConf.suggestedSizes || []}
+                  />
+                );
+              })()}
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => setRenameCat(null)}>
+                Cancel
+              </Button>
+              <Button appearance="primary" onClick={confirmRename} disabled={isBusy || !renameValue.trim()}>
+                Save Changes
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+
+      <Dialog open={!!deletingCat} onOpenChange={(_, d) => !d.open && setDeletingCat(null)}>
+        <DialogSurface style={{ maxWidth: 460 }}>
+          <DialogBody>
+            <DialogTitle>Delete "{deletingCat?.name}"</DialogTitle>
+            <DialogContent>
+              <Caption1 style={{ display: 'block', marginBottom: 10 }}>
+                {deletingCat ? countFor(deletingCat) : 0} item(s) are in this category. Choose where they go; then the category is deleted.
+              </Caption1>
+              <CustomSelect
+                label="Move items to"
+                value={moveTarget}
+                onChange={setMoveTarget}
+                options={[
+                  { value: '', label: 'Choose a category…' },
+                  ...categories
+                    .filter((c) => deletingCat && c.module === deletingCat.module && c.id !== deletingCat.id)
+                    .map((c) => ({ value: c.name, label: c.name })),
+                ]}
+              />
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => setDeletingCat(null)}>
+                Cancel
+              </Button>
+              <Button appearance="primary" onClick={confirmDeleteWithMove} disabled={isBusy || !moveTarget}>
+                Move items &amp; delete
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+
       <PosBoardDialog
         open={boardModule !== null}
         module={boardModule ?? 'fastfood'}

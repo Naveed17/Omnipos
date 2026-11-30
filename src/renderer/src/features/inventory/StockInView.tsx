@@ -45,8 +45,9 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { resolveApiUrl, posApi } from '@/lib/api';
+import { resolveApiUrl, posApi, round3 } from '@/lib/api';
 import { StockMovement, Product, Category, ProductVariant, PurchaseBill } from '@shared/types';
+import { getPackLevels, formatPackBreakdown } from '@shared/packUnits';
 import { uid, formatPKR } from '@/lib/utils';
 import { ProductAutocomplete } from '@/components/common/ProductAutocomplete';
 import { TablePageSkeleton } from '@/components/skeletons/PageSkeletons';
@@ -54,6 +55,11 @@ import { vendorStorage } from './vendorStorage';
 import { CustomInput, CustomSelect } from '@/components/ui';
 import { useLicense } from '@/features/auth/LicenseModulesContext';
 import { detectCategoryProfile, getFilteredProfileOptions } from '@/lib/categoryProfiles';
+import { printGrn } from '@/lib/grnPrint';
+import { CustomDateField } from '@/components/ui/CustomDateField';
+import { CustomDateTimeField } from '@/components/ui/CustomDateField';
+import { lowStockLimit } from '@/lib/stockStatus';
+import { Pager, usePaged } from '@/components/common/Pager';
 
 export const FOOD_GROUPS: Record<string, { label: string; match: RegExp }> = {
   burgers: { label: 'Burgers & Sandwiches', match: /(burger|sandwich|shawarma|roll|wrap|patty)/i },
@@ -82,9 +88,22 @@ const stockInSchema = z.object({
   productName: z.string().min(1, 'Please select or enter an item name'),
   vendorId: z.string().optional(),
   vendorName: z.string().optional(),
-  quantity: z.coerce.number().min(1, 'Qty must be at least 1'),
+  quantity: z.coerce.number().positive('Qty must be more than 0'),
   unitPrice: z.coerce.number().min(0, 'Unit price cannot be negative'),
   discountPercent: z.coerce.number().min(0, 'Discount cannot be negative').max(100, 'Discount cannot exceed 100%').optional(),
+  // 'base' (stock unit) or a pack level key from getPackLevels ('primary', 'pack:BOX'…)
+  receiveUnit: z.string().optional(),
+  batchNumber: z.string().optional(),
+  expiryDate: z.string().optional(),
+  /** The supplier's own bill / invoice number, for matching their statement */
+  supplierInvoiceNo: z.string().optional(),
+  invoiceDate: z.string().optional(),
+  /** Free units from the supplier (e.g. 10 + 1): stocked at no extra cost */
+  bonusQty: z.coerce.number().min(0, 'Bonus cannot be negative').optional(),
+  /** Selling price from now on (new MRP on this delivery) */
+  newRetailPrice: z.coerce.number().min(0).optional(),
+  /** credit = added to the supplier's balance; cash = paid from the drawer now */
+  payment: z.enum(['credit', 'cash']).optional(),
 });
 
 type StockInFormData = z.infer<typeof stockInSchema>;
@@ -93,7 +112,7 @@ const editSchema = z.object({
   id: z.string(),
   productName: z.string().min(1, 'Product name is required'),
   vendorName: z.string().optional(),
-  quantity: z.coerce.number().min(1, 'Qty must be at least 1'),
+  quantity: z.coerce.number().positive('Qty must be more than 0'),
   unitPrice: z.coerce.number().min(0, 'Unit price cannot be negative'),
   discountPercent: z.coerce.number().min(0).max(100).optional(),
   note: z.string().optional(),
@@ -102,14 +121,55 @@ const editSchema = z.object({
 
 type EditFormData = z.infer<typeof editSchema>;
 
+/**
+ * Net (after-discount) value of a stock-in line. The net total is stored in the
+ * note as "Line Total: PKR 1,234"; fall back to qty × unit cost when absent.
+ */
+function getMovementLineTotal(mov: Pick<StockMovement, 'quantity' | 'unitCost' | 'note' | 'referenceInvoice'>): number {
+  const text = `${mov.note || ''} ${mov.referenceInvoice || ''}`;
+  const match = text.match(/Line Total:\s*PKR\s*([\d,]+(?:\.\d+)?)/i);
+  if (match) {
+    const parsed = Number(match[1].replace(/,/g, ''));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return (Number(mov.quantity) || 0) * (Number(mov.unitCost) || 0);
+}
+
+/** Gross (pre-discount) unit price recorded in the note as "Gross: PKR 120/unit". */
+function getMovementGrossUnitPrice(mov: Pick<StockMovement, 'unitCost' | 'note' | 'referenceInvoice'>): number {
+  const text = `${mov.note || ''} ${mov.referenceInvoice || ''}`;
+  const match = text.match(/Gross:\s*PKR\s*([\d,]+(?:\.\d+)?)\s*\/unit/i);
+  if (match) {
+    const parsed = Number(match[1].replace(/,/g, ''));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return Number(mov.unitCost) || 0;
+}
+
+/** Remove the auto-generated "Vendor / Discount / Gross / Sizes / Line Total" parts so edits don't pile them up. */
+function stripAutoNoteParts(note?: string): string {
+  return (note || '')
+    .split(' • ')
+    .map((part) => part.trim())
+    .filter((part) => part && !/^(Vendor|Discount|Gross|Sizes|Line Total):/i.test(part))
+    .join(' • ');
+}
+
+/** Net (after-discount) unit cost, rounded to paisa. */
+const netUnitCost = (lineTotal: number, qty: number) => (qty > 0 ? Math.round((lineTotal / qty) * 100) / 100 : 0);
+
 import { useStockInStyles, useStyles } from './stockIn.styles';
 import { useAppToast, useConfirmDialog } from '@/context/AppNotificationContext';
+import { useAuth } from '@/features/auth/AuthContext';
 
 export function StockInView(): React.JSX.Element {
   const styles = useStockInStyles();
   const queryClient = useQueryClient();
-  const { notifySuccess } = useAppToast();
+  const { notifySuccess, notifyError, notifyWarning } = useAppToast();
   const confirmModal = useConfirmDialog();
+  // Editing / reversing stock entries needs the "Stock Corrections" permission
+  const { hasPermission } = useAuth();
+  const canAdjust = hasPermission('stock_adjust');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
@@ -188,12 +248,18 @@ export function StockInView(): React.JSX.Element {
       let anyChanged = false;
 
       for (const m of movements) {
+        // Only heal legacy purchase inflows. Stock-out, sales-return and POS-sale
+        // movements must never have their reason/date rewritten.
+        if (m.type !== 'in') continue;
+        const isLegacyPurchaseLabel = m.reason === 'purchase_invoice' || m.vendorName === 'purchase_invoice';
+        if (!isLegacyPurchaseLabel) continue;
+
         let needsPatch = false;
         const patch: Partial<StockMovement> = {};
         const linked = m.referenceInvoice ? bMap.get(m.referenceInvoice.trim().toLowerCase()) : null;
 
         // Fix 'purchase_invoice' vendor label
-        if (m.reason === 'purchase_invoice' || !m.vendorName || m.vendorName === 'purchase_invoice') {
+        if (isLegacyPurchaseLabel) {
           const vName = linked?.vendorName || (m.vendorName && m.vendorName !== 'purchase_invoice' ? m.vendorName : null) || 'General Supplier';
           patch.vendorName = vName;
           patch.reason = vName;
@@ -293,6 +359,11 @@ export function StockInView(): React.JSX.Element {
       quantity: 1,
       unitPrice: 0,
       discountPercent: 0,
+      supplierInvoiceNo: '',
+      invoiceDate: '',
+      bonusQty: 0,
+      newRetailPrice: 0,
+      payment: 'credit',
     },
   });
 
@@ -456,6 +527,7 @@ export function StockInView(): React.JSX.Element {
       form.setValue('productName', s.productName);
       if (s.productId) form.setValue('selectedProductId', s.productId);
       if (s.costPrice) form.setValue('unitPrice', s.costPrice);
+      if (s.quantity && Number(s.quantity) > 0) form.setValue('quantity', Number(s.quantity));
     }
     if (s?.vendorName) {
       form.setValue('vendorName', s.vendorName);
@@ -500,6 +572,43 @@ export function StockInView(): React.JSX.Element {
     }
     return null;
   }, [watchedProductId, watchedProductName, allProducts]);
+
+  // Pack levels ↔ base unit for the selected product (e.g. 1 Carton = 10 Box = 100 Strip = 1000 Tablet)
+  const conversion = React.useMemo(() => {
+    if (!selectedProduct) return null;
+    if (selectedProduct.variants && selectedProduct.variants.length > 0) return null;
+    const levels = getPackLevels(selectedProduct);
+    if (!levels.length) return null;
+    return {
+      levels,
+      base: selectedProduct.secondaryUnit || selectedProduct.unit || 'PCS',
+    };
+  }, [selectedProduct]);
+  const watchedReceiveUnit = form.watch('receiveUnit') || 'base';
+  // The pack level the line is received in (null = base unit)
+  const receiveLevel = conversion ? conversion.levels.find((l) => l.key === watchedReceiveUnit) || null : null;
+
+  // Unrounded cost per stock unit from the last unit switch (so 1000 → 3.33 → 1000, not 999)
+  const baseCostRef = React.useRef<{ shown: number; base: number } | null>(null);
+  /**
+   * Change the unit the line is received in. The cost per stock unit stays the same, so the
+   * cost field is converted (Rs 8 / TABLET → Rs 2400 / CARTON of 300) and the margin does not jump.
+   * The user can still overwrite it with the supplier's pack price.
+   */
+  const changeReceiveUnit = (next: string) => {
+    const factorOf = (key: string) => conversion?.levels.find((l) => l.key === key)?.factor || 1;
+    const prevFactor = factorOf(form.getValues('receiveUnit') || 'base');
+    const nextFactor = factorOf(next);
+    form.setValue('receiveUnit', next);
+    const shown = Number(form.getValues('unitPrice')) || 0;
+    if (shown > 0 && prevFactor !== nextFactor) {
+      const last = baseCostRef.current;
+      const base = last && last.shown === shown ? last.base : shown / prevFactor;
+      const converted = Math.round(base * nextFactor * 100) / 100;
+      baseCostRef.current = { shown: converted, base };
+      form.setValue('unitPrice', converted);
+    }
+  };
 
   // Per-size / variant allocation state for stock receiving
   const [variantStockInQty, setVariantStockInQty] = useState<Record<string, number>>({});
@@ -554,6 +663,8 @@ export function StockInView(): React.JSX.Element {
   };
 
   const subTotal = watchedQty * watchedPrice;
+  const watchedBonus = Number(form.watch('bonusQty')) || 0;
+  const watchedNewPrice = Number(form.watch('newRetailPrice')) || 0;
   const discountAmount = Math.round((subTotal * watchedDiscountPercent) / 100);
   const lineTotal = Math.max(0, subTotal - discountAmount);
 
@@ -595,44 +706,69 @@ export function StockInView(): React.JSX.Element {
             .join(', ')
         : null;
 
+      // Wholesale receiving (e.g. Cartons) is stored in the base unit (e.g. Pieces).
+      // Bonus units come in with the paid ones and lower the cost of every unit.
+      const level = conversion ? conversion.levels.find((l) => l.key === data.receiveUnit) : undefined;
+      const unitFactor = level ? level.factor : 1;
+      const bonus = Math.max(0, Number(data.bonusQty) || 0);
+      const baseQty = round3((data.quantity + bonus) * unitFactor);
+
       const noteDetails = [
         data.vendorName ? `Vendor: ${data.vendorName}` : null,
         data.discountPercent && data.discountPercent > 0 ? `Discount: ${data.discountPercent}% (-PKR ${discAmt.toLocaleString()})` : null,
+        data.discountPercent && data.discountPercent > 0 ? `Gross: PKR ${unitCost.toLocaleString()}/unit` : null,
+        bonus > 0 ? `Bonus: +${bonus} free (paid ${data.quantity})` : null,
+        level && conversion ? `Received: ${data.quantity + bonus} ${level.unit} × ${level.factor} = ${baseQty} ${conversion.base}` : null,
         variantSummary ? `Sizes: ${variantSummary}` : null,
         `Line Total: PKR ${calcTotal.toLocaleString()}`,
+        data.invoiceDate ? `Invoice date: ${data.invoiceDate}` : null,
       ]
         .filter(Boolean)
         .join(' • ');
+      const supplier = data.vendorName ? vendorStorage.findVendor({ id: data.vendorId, name: data.vendorName }) : undefined;
 
       await posApi.saveStockMovement({
         module: data.module || activeModule,
         type: 'in',
         productId: data.selectedProductId || uid('prod_'),
         productName: data.productName,
-        quantity: data.quantity,
-        unitCost: unitCost,
+        quantity: baseQty,
+        // Net (after discount) cost per base unit drives weighted average costing and valuation
+        unitCost: netUnitCost(calcTotal, baseQty),
+        batchNumber: data.batchNumber?.trim() || undefined,
+        expiryDate: data.expiryDate || undefined,
         vendorName: data.vendorName || 'Supplier Purchase',
+        // The backend posts the payable to this supplier in the same transaction as the stock
+        vendorId: supplier?.id,
         reason: data.vendorName || 'Supplier Purchase',
-        referenceInvoice: noteDetails,
+        referenceInvoice: data.supplierInvoiceNo?.trim() || undefined,
+        note: noteDetails,
+        // New selling price, only when it changed
+        newRetailPrice:
+          Number(data.newRetailPrice) > 0 && Number(data.newRetailPrice) !== Number(selectedProduct?.price || 0)
+            ? Number(data.newRetailPrice)
+            : undefined,
+        paidCash: data.payment === 'cash' ? calcTotal : undefined,
+        // Exact bill amount for the supplier ledger (unit cost is rounded)
+        lineTotal: calcTotal,
         variants: updatedVariants,
+        // Size split ({ S: 2, M: 3 }) so the backend updates size stock and can reverse it
+        variantAllocations:
+          selectedProduct?.variants && hasAnyVariantQty
+            ? Object.fromEntries(
+                selectedProduct.variants
+                  .filter((v) => (Number(variantStockInQty[v.id]) || 0) > 0)
+                  .map((v) => [v.label, Number(variantStockInQty[v.id])])
+              )
+            : undefined,
         date: new Date().toISOString(),
       });
 
-      // Update Vendor Payable Balance in real-time
-      if (data.vendorName) {
-        const vName = data.vendorName.trim().toLowerCase();
-        const allVendors = vendorStorage.getVendors();
-        const matched = allVendors.find(
-          (v) =>
-            (v.companyName || v.name).trim().toLowerCase() === vName ||
-            (data.vendorId && v.id === data.vendorId)
-        );
-        if (matched) {
-          vendorStorage.saveVendor({
-            ...matched,
-            openingBalance: (matched.openingBalance || 0) + calcTotal,
-          });
-        }
+      // Refresh suppliers so the new payable / payment shows (posted by the backend)
+      if (supplier) void vendorStorage.syncWithServer();
+      if (data.payment === 'cash' && calcTotal > 0) {
+        // This till's drawer copy (the backend drawer was updated with the receipt)
+        posApi.adjustLocalDrawer('cashOut', calcTotal);
       }
     },
     onSuccess: () => {
@@ -649,8 +785,18 @@ export function StockInView(): React.JSX.Element {
         quantity: 1,
         unitPrice: 0,
         discountPercent: 0,
+        receiveUnit: 'base',
+        batchNumber: '',
+        expiryDate: '',
+        supplierInvoiceNo: '',
+        invoiceDate: '',
+        bonusQty: 0,
+        newRetailPrice: 0,
+        payment: 'credit',
       });
+      notifySuccess('Stock received');
     },
+    onError: (err: any) => notifyError(err?.message || 'Failed to save stock in entry'),
   });
 
   // Mutation to Update via Right Drawer
@@ -663,39 +809,66 @@ export function StockInView(): React.JSX.Element {
       const noteDetails = [
         data.vendorName ? `Vendor: ${data.vendorName}` : null,
         data.discountPercent && data.discountPercent > 0 ? `Discount: ${data.discountPercent}% (-PKR ${discAmt.toLocaleString()})` : null,
+        data.discountPercent && data.discountPercent > 0 ? `Gross: PKR ${data.unitPrice.toLocaleString()}/unit` : null,
         `Line Total: PKR ${calcTotal.toLocaleString()}`,
-        data.note ? data.note : null,
+        stripAutoNoteParts(data.note) || null,
       ]
         .filter(Boolean)
         .join(' • ');
 
       const updatedDate = data.date ? new Date(data.date).toISOString() : (editingMovement?.date || new Date().toISOString());
 
+      const prev = editingMovement;
+      const postedByBackend = !!prev?.vendorId;
+      const nextSupplier = data.vendorName ? vendorStorage.findVendor({ name: data.vendorName }) : undefined;
+
       await posApi.updateStockMovement(data.id, {
         productName: data.productName,
         quantity: data.quantity,
-        unitCost: data.unitPrice,
+        unitCost: netUnitCost(calcTotal, data.quantity),
         vendorName: data.vendorName || 'Supplier Purchase',
         reason: data.vendorName || 'Supplier Purchase',
         date: updatedDate,
         note: noteDetails,
+        ...(postedByBackend ? { vendorId: nextSupplier?.id ?? null } : {}),
       });
+      if (postedByBackend) {
+        void vendorStorage.syncWithServer();
+        return;
+      }
 
-      // Update Vendor Payable Balance difference
-      if (data.vendorName) {
-        const vName = data.vendorName.trim().toLowerCase();
-        const prev = editingMovement;
-        const allVendors = vendorStorage.getVendors();
-        const matched = allVendors.find(
-          (v) => (v.companyName || v.name).trim().toLowerCase() === vName
-        );
-        if (matched) {
-          const prevCost = prev ? (prev.quantity || 0) * (prev.unitCost || 0) : 0;
-          const diff = calcTotal - prevCost;
-          vendorStorage.saveVendor({
-            ...matched,
-            openingBalance: Math.max(0, (matched.openingBalance || 0) + diff),
-          });
+      // Older receipt (payable posted by this screen): adjust the vendor ledger here as before
+      const prevVendor = prev ? vendorStorage.findVendor({ name: prev.vendorName || prev.reason }) : undefined;
+      const nextVendor = data.vendorName ? vendorStorage.findVendor({ name: data.vendorName }) : undefined;
+      const prevTotal = prev ? getMovementLineTotal(prev) : 0;
+
+      if (prevVendor && nextVendor && prevVendor.id === nextVendor.id) {
+        const diff = calcTotal - prevTotal;
+        if (diff !== 0) {
+          vendorStorage.recordTransaction(
+            nextVendor.id,
+            'ADJUSTMENT',
+            diff,
+            `Stock In edited: ${data.productName} (${prevTotal.toLocaleString()} → ${calcTotal.toLocaleString()})`
+          );
+        }
+      } else {
+        if (prevVendor && prevTotal > 0) {
+          vendorStorage.recordTransaction(
+            prevVendor.id,
+            'ADJUSTMENT',
+            -prevTotal,
+            `Stock In moved to another vendor: ${prev?.productName || data.productName}`
+          );
+        }
+        if (nextVendor && calcTotal > 0) {
+          vendorStorage.recordTransaction(
+            nextVendor.id,
+            'BILL',
+            calcTotal,
+            `Stock In: ${data.productName} × ${data.quantity}`,
+            'credit'
+          );
         }
       }
     },
@@ -706,26 +879,28 @@ export function StockInView(): React.JSX.Element {
       setIsDrawerOpen(false);
       setEditingMovement(null);
     },
+    onError: (err: any) => notifyError(err?.message || 'Failed to update stock in entry'),
   });
 
   // Mutation to Delete Stock In Entry
   const deleteMutation = useMutation({
     mutationFn: async (id: string) => {
       const target = movements.find((m) => m.id === id);
-      await posApi.deleteStockMovement(id);
+      await posApi.reverseStockMovement(id);
 
-      // Revert vendor payable balance if linked
-      if (target && target.reason && target.reason !== 'Supplier Purchase') {
-        const allVendors = vendorStorage.getVendors();
-        const matched = allVendors.find(
-          (v) => (v.companyName || v.name).trim().toLowerCase() === target.reason?.trim().toLowerCase()
-        );
-        if (matched) {
-          const lineCost = (target.quantity || 0) * (target.unitCost || 0);
-          vendorStorage.saveVendor({
-            ...matched,
-            openingBalance: Math.max(0, (matched.openingBalance || 0) - lineCost),
-          });
+      // Reverse the purchase on the vendor ledger. The backend does it for receipts it posted.
+      if (target?.vendorId) {
+        void vendorStorage.syncWithServer();
+      } else if (target) {
+        const matched = vendorStorage.findVendor({ name: target.vendorName || target.reason });
+        const lineCost = getMovementLineTotal(target);
+        if (matched && lineCost > 0) {
+          vendorStorage.recordTransaction(
+            matched.id,
+            'ADJUSTMENT',
+            -lineCost,
+            `Stock In reversed: ${target.productName} × ${target.quantity}`
+          );
         }
       }
     },
@@ -735,9 +910,33 @@ export function StockInView(): React.JSX.Element {
       queryClient.invalidateQueries({ queryKey: ['inventory-dashboard'] });
       setSelectedIds([]);
     },
+    onError: (err: any) => notifyError(err?.message || 'Failed to reverse stock in entry'),
   });
 
+  // Medicines are tracked batch by batch: FEFO picking, expiry alerts and recalls need both
+  const needsBatch = (data: StockInFormData) =>
+    (data.module || activeModule) === 'minimart' &&
+    (businessProfiles.includes('pharmacy') || detectCategoryProfile(selectedProduct?.category || '') === 'pharmacy');
+
   const onSave = (data: StockInFormData) => {
+    if (!(Number(data.unitPrice) > 0)) {
+      notifyWarning('Enter the purchase cost per unit from the supplier bill.');
+      return;
+    }
+    if (needsBatch(data)) {
+      if (!data.batchNumber?.trim() || !data.expiryDate) {
+        notifyWarning('Batch number and expiry date are required for medicines.');
+        return;
+      }
+    }
+    if (data.expiryDate) {
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      if (new Date(`${data.expiryDate}T00:00:00`).getTime() < today.getTime()) {
+        notifyWarning('This batch has already expired. Expired stock should not be received.');
+        return;
+      }
+    }
     saveMutation.mutate(data);
   };
 
@@ -765,9 +964,9 @@ export function StockInView(): React.JSX.Element {
       productName: mov.productName,
       vendorName: resolvedVendor === 'Direct Supplier / Purchase' ? '' : resolvedVendor,
       quantity: mov.quantity,
-      unitPrice: mov.unitCost || 0,
+      unitPrice: parsedDiscount > 0 ? getMovementGrossUnitPrice(mov) : mov.unitCost || 0,
       discountPercent: parsedDiscount,
-      note: mov.note || '',
+      note: stripAutoNoteParts(mov.note),
       date: localDateTimeStr,
     });
     setIsDrawerOpen(true);
@@ -775,6 +974,11 @@ export function StockInView(): React.JSX.Element {
 
   // Open Print Modal
   const handleOpenPrint = (mov: StockMovement) => {
+    const linkedBill = mov.referenceInvoice ? purchaseBillsMap.get(mov.referenceInvoice.trim().toLowerCase()) : undefined;
+    if (linkedBill) {
+      if (!printGrn(linkedBill)) notifyWarning('Allow pop-ups to print the GRN.');
+      return;
+    }
     setPrintingMovement(mov);
     setIsPrintModalOpen(true);
   };
@@ -797,7 +1001,7 @@ export function StockInView(): React.JSX.Element {
     : 0;
   const printDiscountAmount = (printGrossTotal * printDiscountPercent) / 100;
   const printNetTotal = printGrossTotal - printDiscountAmount;
-  const printVendorBalance = currentPrintVendor?.openingBalance || printNetTotal;
+  const printVendorBalance = (currentPrintVendor ? vendorStorage.getBalance(currentPrintVendor) : 0) || printNetTotal;
   const printPrevBalance = Math.max(0, printVendorBalance - printNetTotal);
   const resolvedPrintDate = printingMovement ? getResolvedDate(printingMovement) : null;
   const printDocNo = printingMovement && resolvedPrintDate
@@ -1190,23 +1394,22 @@ export function StockInView(): React.JSX.Element {
 
   const handleDelete = async (id: string) => {
     const ok = await confirmModal({
-      title: 'Delete Stock In Record',
-      message: 'Are you sure you want to delete this stock in shipment record? Product inventory quantities will be recalculated.',
-      confirmLabel: 'Delete Record',
+      title: 'Reverse Stock In Record',
+      message: 'This posts an opposite "Reversal" entry and takes the received quantity back out of stock. The original entry stays in the ledger for audit.',
+      confirmLabel: 'Reverse Entry',
       intent: 'danger',
     });
     if (ok) {
-      deleteMutation.mutate(id);
-      notifySuccess('Stock in shipment record deleted.');
+      deleteMutation.mutate(id, { onSuccess: () => notifySuccess('Stock in entry reversed.') });
     }
   };
 
   const handleBatchDelete = async () => {
     if (selectedIds.length === 0) return;
     const ok = await confirmModal({
-      title: 'Delete Selected Records',
-      message: `Are you sure you want to delete ${selectedIds.length} selected stock in records?`,
-      confirmLabel: `Delete ${selectedIds.length} Records`,
+      title: 'Reverse Selected Records',
+      message: `Post reversal entries for ${selectedIds.length} selected stock in records? The originals stay in the ledger.`,
+      confirmLabel: `Reverse ${selectedIds.length} Records`,
       intent: 'danger',
     });
     if (ok) {
@@ -1214,13 +1417,15 @@ export function StockInView(): React.JSX.Element {
         await deleteMutation.mutateAsync(id);
       }
       setSelectedIds([]);
-      notifySuccess(`${selectedIds.length} records deleted.`);
+      notifySuccess(`${selectedIds.length} records reversed.`);
     }
   };
 
   // Only Inflow Movements
   const stockInMovements = movements.filter((m) => {
     if (m.type !== 'in') return false;
+    // Reversed entries and reversal entries are audit history: shown in the Stock Movement Ledger
+    if (m.reversedAt || m.reversalOf) return false;
     if (activeModule === 'fastfood') {
       if (!hasOmnimart) return m.module !== 'minimart';
       return m.module === 'fastfood';
@@ -1265,6 +1470,18 @@ export function StockInView(): React.JSX.Element {
       (matchedProd?.category && matchedProd.category.toLowerCase().includes(q))
     );
   });
+
+  const {
+    pageItems: pagedStockIn,
+    page,
+    setPage,
+    pageCount,
+    total,
+    from,
+    to,
+    pageSize,
+    setPageSize,
+  } = usePaged(filteredMovements, 25, `${searchQuery}|${tableCategoryFilter}|${tableMainCategoryFilter}`);
 
   const isAllSelected = filteredMovements.length > 0 && selectedIds.length === filteredMovements.length;
 
@@ -1454,11 +1671,12 @@ export function StockInView(): React.JSX.Element {
                             }
                           }
                         }
-                        if (prod.costPrice !== undefined && prod.costPrice !== null) {
-                          form.setValue('unitPrice', prod.costPrice);
-                        } else if (prod.price) {
-                          form.setValue('unitPrice', prod.price);
-                        }
+                        // Last purchase cost; a new item starts empty (the retail price is not a cost)
+                        form.setValue('unitPrice', Number(prod.costPrice) > 0 ? Number(prod.costPrice) : 0);
+                        // The stored cost is per stock unit, so a new item starts in the stock unit
+                        form.setValue('receiveUnit', 'base');
+                        baseCostRef.current = null;
+                        form.setValue('newRetailPrice', Number(prod.price) > 0 ? Number(prod.price) : 0);
                       } else {
                         form.setValue('selectedProductId', '');
                       }
@@ -1494,7 +1712,7 @@ export function StockInView(): React.JSX.Element {
                   );
                 }}
               >
-                + Add Product in &quot;{selectedCategory}&quot;
+                Add Product in &quot;{selectedCategory}&quot;
               </Button>
             </div>
           )}
@@ -1525,7 +1743,7 @@ export function StockInView(): React.JSX.Element {
                         color={
                           (selectedProduct.openingStock ?? 0) <= 0
                             ? 'danger'
-                            : (selectedProduct.openingStock ?? 0) <= (selectedProduct.minThreshold ?? 10)
+                            : (selectedProduct.openingStock ?? 0) <= lowStockLimit(selectedProduct)
                             ? 'warning'
                             : 'success'
                         }
@@ -1533,7 +1751,7 @@ export function StockInView(): React.JSX.Element {
                       >
                         {(selectedProduct.openingStock ?? 0) <= 0
                           ? 'Out of Stock'
-                          : (selectedProduct.openingStock ?? 0) <= (selectedProduct.minThreshold ?? 10)
+                          : (selectedProduct.openingStock ?? 0) <= lowStockLimit(selectedProduct)
                           ? 'Low Stock Alert'
                           : 'In Stock'}
                       </Badge>
@@ -1579,7 +1797,14 @@ export function StockInView(): React.JSX.Element {
                 </div>
               </div>
 
-              {/* 4-stat Stock & Valuation Matrix */}
+              {/* 4-stat Stock & Valuation Matrix (stock in the base unit; a pack line counts its units) */}
+              {(() => {
+                const stockUnit = conversion?.base || selectedProduct.unit || 'PCS';
+                const current = Number(selectedProduct.openingStock ?? 0);
+                const adding = round3(((Number(watchedQty) || 0) + watchedBonus) * (receiveLevel ? receiveLevel.factor : 1));
+                const inPacks = (qty: number) =>
+                  conversion && qty > 0 ? formatPackBreakdown(qty, conversion.levels, stockUnit) : null;
+                return (
               <div className={styles.productDetailGrid}>
                 <div className={styles.detailStatBox}>
                   <span className={styles.detailStatLabel}>Current Inventory</span>
@@ -1589,34 +1814,45 @@ export function StockInView(): React.JSX.Element {
                       (selectedProduct.openingStock ?? 0) <= 0 && styles.detailStatValLow
                     )}
                   >
-                    {selectedProduct.openingStock ?? 0} {selectedProduct.unit || 'PCS'}
+                    {current} {stockUnit}
                   </span>
+                  {inPacks(current) && <span className={styles.detailStatSubtext}>{inPacks(current)}</span>}
                 </div>
 
                 <div className={styles.detailStatBox}>
                   <span className={styles.detailStatLabel}>Stock In Addition</span>
                   <span className={mergeClasses(styles.detailStatVal, styles.detailStatValBlue)}>
-                    +{watchedQty} {selectedProduct.unit || 'PCS'}
+                    +{adding} {stockUnit}
                   </span>
+                  {receiveLevel && (
+                    <span className={styles.detailStatSubtext}>
+                      {(Number(watchedQty) || 0) + watchedBonus} {receiveLevel.unit}
+                    </span>
+                  )}
                 </div>
 
                 <div className={styles.detailStatBox}>
                   <span className={styles.detailStatLabel}>Projected New Stock</span>
                   <span className={mergeClasses(styles.detailStatVal, styles.detailStatValGreen)}>
-                    {(selectedProduct.openingStock ?? 0) + (Number(watchedQty) || 0)} {selectedProduct.unit || 'PCS'}
+                    {round3(current + adding)} {stockUnit}
                   </span>
+                  {inPacks(round3(current + adding)) && (
+                    <span className={styles.detailStatSubtext}>{inPacks(round3(current + adding))}</span>
+                  )}
                 </div>
 
                 <div className={styles.detailStatBox}>
                   <span className={styles.detailStatLabel}>Cost vs Selling</span>
                   <span className={styles.detailStatVal}>
-                    PKR {(watchedPrice || selectedProduct.costPrice || 0).toLocaleString()}{' '}
+                    PKR {(watchedPrice || (selectedProduct.costPrice || 0) * (receiveLevel?.factor || 1)).toLocaleString()}{receiveLevel ? ` / ${receiveLevel.unit}` : ''}{' '}
                     <span className={styles.detailStatSubtext}>
                       / {selectedProduct.price ? `Sale: PKR ${selectedProduct.price.toLocaleString()}` : ''}
                     </span>
                   </span>
                 </div>
               </div>
+                );
+              })()}
 
               {/* Portion Sizes / Variants details & Stock In allocation */}
               {selectedProduct.variants && selectedProduct.variants.length > 0 && (
@@ -1720,84 +1956,222 @@ export function StockInView(): React.JSX.Element {
           )}
 
           {/* Row 2: QTY, Unit Price, Discount (%), Line Total, Save Button */}
-          <div className={styles.row2}>
-            <div>
-              <Controller
-                control={form.control}
-                name="quantity"
-                render={({ field }) => (
-                  <CustomInput
-                    label="QTY *"
-                    required
-                    type="number"
-                    placeholder="1"
-                    value={field.value !== undefined ? String(field.value) : ''}
-                    onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
-                    error={form.formState.errors.quantity?.message}
-                  />
-                )}
-              />
-            </div>
+          {/* ── Quantity & cost ── */}
+          <div className={styles.sectionLabel}>Quantity &amp; cost</div>
+          <div className={styles.fieldGrid}>
+            <Controller
+              control={form.control}
+              name="quantity"
+              render={({ field }) => (
+                <CustomInput
+                  label={receiveLevel ? `Qty (${receiveLevel.unit})` : 'Qty'}
+                  required
+                  type="number"
+                  step="any"
+                  placeholder="1"
+                  value={field.value !== undefined ? String(field.value) : ''}
+                  onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
+                  error={form.formState.errors.quantity?.message}
+                />
+              )}
+            />
+            <Controller
+              control={form.control}
+              name="bonusQty"
+              render={({ field }) => (
+                <CustomInput
+                  label="Bonus / free qty"
+                  type="number"
+                  placeholder="e.g. 1 for 10 + 1"
+                  value={field.value ? String(field.value) : ''}
+                  onChange={(e) => field.onChange(e.target.value === '' ? 0 : Number(e.target.value))}
+                />
+              )}
+            />
+            <Controller
+              control={form.control}
+              name="unitPrice"
+              render={({ field }) => (
+                <CustomInput
+                  label={receiveLevel ? `Cost / ${receiveLevel.unit} (PKR)` : 'Cost per unit (PKR)'}
+                  required
+                  type="number"
+                  step="any"
+                  placeholder="0"
+                  value={field.value !== undefined ? String(field.value) : ''}
+                  onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
+                />
+              )}
+            />
+            <Controller
+              control={form.control}
+              name="discountPercent"
+              render={({ field }) => (
+                <CustomInput
+                  label="Discount"
+                  type="number"
+                  placeholder="0"
+                  min={0}
+                  max={100}
+                  value={field.value !== undefined ? String(field.value) : ''}
+                  onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
+                  rightElement={<span className={styles.percentSuffix}>%</span>}
+                />
+              )}
+            />
+          </div>
 
-            <div>
-              <Controller
-                control={form.control}
-                name="unitPrice"
-                render={({ field }) => (
-                  <CustomInput
-                    label="UNIT PRICE (PKR)"
-                    type="number"
-                    placeholder="0"
-                    value={field.value !== undefined ? String(field.value) : ''}
-                    onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
-                  />
-                )}
-              />
-            </div>
-
-            <div>
-              <Controller
-                control={form.control}
-                name="discountPercent"
-                render={({ field }) => (
-                  <CustomInput
-                    label="DISCOUNT (%)"
-                    type="number"
-                    placeholder="0"
-                    min={0}
-                    max={100}
-                    value={field.value !== undefined ? String(field.value) : ''}
-                    onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
-                    rightElement={<span className={styles.percentSuffix}>%</span>}
-                  />
-                )}
-              />
-            </div>
-
-            <div>
-              <label className={styles.fieldLabel}>LINE TOTAL (PKR)</label>
-              <div className={styles.lineTotalBox}>
-                <span className={styles.lineTotalValue}>Rs. {lineTotal.toLocaleString()}</span>
-                {discountAmount > 0 && (
-                  <span className={styles.discountPill}>
-                    (-{discountAmount.toLocaleString()})
+          {/* ── Batch & selling price ── */}
+          <div className={styles.sectionLabel}>Batch &amp; selling price</div>
+          <div className={styles.fieldGrid}>
+            {conversion && (
+              <div>
+                <Controller
+                  control={form.control}
+                  name="receiveUnit"
+                  render={({ field }) => (
+                    <CustomSelect
+                      label="Receive in"
+                      value={field.value || 'base'}
+                      options={[
+                        { value: 'base', label: `${conversion.base} (stock unit)` },
+                        ...conversion.levels
+                          .slice()
+                          .reverse()
+                          .map((l) => ({ value: l.key, label: `${l.unit} (1 = ${l.factor} ${conversion.base})` })),
+                      ]}
+                      onChange={(val) => changeReceiveUnit(val || 'base')}
+                    />
+                  )}
+                />
+                {receiveLevel && (
+                  <span className={styles.fieldHint}>
+                    = {round3(((watchedQty || 0) + watchedBonus) * receiveLevel.factor)} {conversion.base} into stock
                   </span>
                 )}
               </div>
-            </div>
-
-            <div>
-              <Button
-                appearance="primary"
-                type="submit"
-                disabled={saveMutation.isPending}
-                className={styles.saveBtn}
-              >
-                <Add20Regular className={styles.btnIcon18} />
-                <span>{saveMutation.isPending ? 'Saving...' : 'Save Stock In Invoice'}</span>
-              </Button>
-            </div>
+            )}
+            <Controller
+              control={form.control}
+              name="batchNumber"
+              render={({ field }) => (
+                <CustomInput
+                  label={needsBatch(form.getValues()) ? 'Batch no' : 'Batch no (optional)'}
+                  required={needsBatch(form.getValues())}
+                  placeholder="e.g. B-2026-11"
+                  value={field.value || ''}
+                  onChange={field.onChange}
+                />
+              )}
+            />
+            <Controller
+              control={form.control}
+              name="expiryDate"
+              render={({ field }) => (
+                <CustomDateField
+                  label={needsBatch(form.getValues()) ? 'Expiry date' : 'Expiry date (optional)'}
+                  required={needsBatch(form.getValues())}
+                  value={field.value || ''}
+                  onChange={field.onChange}
+                  min={new Date().toISOString().slice(0, 10)}
+                />
+              )}
+            />
+            <Controller
+              control={form.control}
+              name="newRetailPrice"
+              render={({ field }) => (
+                <CustomInput
+                  label="Sale price (PKR)"
+                  type="number"
+                  placeholder="Selling price per unit"
+                  value={field.value ? String(field.value) : ''}
+                  onChange={(e) => field.onChange(e.target.value === '' ? 0 : Number(e.target.value))}
+                />
+              )}
+            />
           </div>
+
+          {/* ── Supplier invoice & payment ── */}
+          <div className={styles.sectionLabel}>Supplier invoice &amp; payment</div>
+          <div className={styles.fieldGrid}>
+            <Controller
+              control={form.control}
+              name="supplierInvoiceNo"
+              render={({ field }) => (
+                <CustomInput label="Supplier invoice no" placeholder="From the supplier's bill" value={field.value || ''} onChange={field.onChange} />
+              )}
+            />
+            <Controller
+              control={form.control}
+              name="invoiceDate"
+              render={({ field }) => (
+                <CustomDateField label="Invoice date" value={field.value || ''} onChange={field.onChange} max={new Date().toISOString().slice(0, 10)} />
+              )}
+            />
+            <Controller
+              control={form.control}
+              name="payment"
+              render={({ field }) => (
+                <CustomSelect
+                  label="Payment"
+                  value={field.value || 'credit'}
+                  options={[
+                    { value: 'credit', label: 'On credit (supplier balance)' },
+                    { value: 'cash', label: 'Paid in cash now (from drawer)' },
+                  ]}
+                  onChange={(val) => field.onChange(val || 'credit')}
+                />
+              )}
+            />
+          </div>
+
+          {/* ── Summary & save ── */}
+          {(() => {
+            const factor = receiveLevel ? receiveLevel.factor : 1;
+            const units = (watchedQty + watchedBonus) * factor;
+            const costPerUnit = units > 0 && lineTotal > 0 ? Math.round((lineTotal / units) * 100) / 100 : 0;
+            const sale = watchedNewPrice > 0 ? watchedNewPrice : Number(selectedProduct?.price || 0);
+            const margin = costPerUnit > 0 && sale > 0 ? Math.round(((sale - costPerUnit) / sale) * 1000) / 10 : null;
+            const unitName = conversion?.base || selectedProduct?.unit || 'unit';
+            return (
+              <div className={styles.summaryBar}>
+                <div className={styles.summaryItems}>
+                  <div className={styles.summaryItem}>
+                    <span className={styles.summaryLabel}>Line total</span>
+                    <span className={styles.summaryValueStrong}>
+                      Rs. {lineTotal.toLocaleString()}
+                      {discountAmount > 0 && <span className={styles.discountPill}>(-{discountAmount.toLocaleString()})</span>}
+                    </span>
+                  </div>
+                  <div className={styles.summaryItem}>
+                    <span className={styles.summaryLabel}>Units into stock</span>
+                    <span className={styles.summaryValue}>
+                      {round3(units).toLocaleString()} {unitName}
+                      {watchedBonus > 0 ? ` (incl. ${watchedBonus} free)` : ''}
+                    </span>
+                  </div>
+                  <div className={styles.summaryItem}>
+                    <span className={styles.summaryLabel}>Cost per {unitName}</span>
+                    <span className={styles.summaryValue}>{costPerUnit > 0 ? `Rs. ${costPerUnit.toLocaleString()}` : '—'}</span>
+                  </div>
+                  <div className={styles.summaryItem}>
+                    <span className={styles.summaryLabel}>Margin</span>
+                    {margin === null ? (
+                      <span className={styles.summaryValue}>—</span>
+                    ) : (
+                      <Badge appearance="tint" color={margin <= 0 ? 'danger' : margin < 10 ? 'warning' : 'success'}>
+                        {margin <= 0 ? 'No margin' : `${margin}%`}
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+                <Button appearance="primary" type="submit" disabled={saveMutation.isPending} className={styles.saveBtn} icon={<Add20Regular />}>
+                  {saveMutation.isPending ? 'Saving…' : 'Save stock in'}
+                </Button>
+              </div>
+            );
+          })()}
         </form>
       </div>
 
@@ -1893,7 +2267,7 @@ export function StockInView(): React.JSX.Element {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            {selectedIds.length > 0 && (
+            {canAdjust && selectedIds.length > 0 && (
               <Button
                 appearance="primary"
                 size="small"
@@ -1901,11 +2275,11 @@ export function StockInView(): React.JSX.Element {
                 onClick={handleBatchDelete}
                 style={{ backgroundColor: '#D13438', color: '#FFFFFF', fontWeight: 600 }}
               >
-                Delete Selected ({selectedIds.length})
+                Reverse Selected ({selectedIds.length})
               </Button>
             )}
             <Caption1 className={styles.countCaption}>
-              Total {filteredMovements.length} Stock In Records
+              Showing {from}–{to} of {total} Stock In Records
             </Caption1>
           </div>
         </div>
@@ -1935,7 +2309,7 @@ export function StockInView(): React.JSX.Element {
                   </td>
                 </tr>
               ) : (
-                filteredMovements.map((mov) => {
+                pagedStockIn.map((mov) => {
                   const isChecked = selectedIds.includes(mov.id);
                   const resolvedVendor = getResolvedVendorName(mov);
                   const resolvedDt = getResolvedDate(mov);
@@ -1976,7 +2350,7 @@ export function StockInView(): React.JSX.Element {
                           <span className={styles.reasonText} style={{ fontWeight: 600, color: tokens.colorNeutralForeground1 }}>
                             {resolvedVendor}
                           </span>
-                          {mov.referenceInvoice && (
+                          {mov.referenceInvoice && !/Line Total|Vendor:|Discount:|Received:/i.test(mov.referenceInvoice) && (
                             <span style={{ fontSize: '11px', color: tokens.colorNeutralForeground3, display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
                               <Receipt20Regular style={{ width: 12, height: 12, color: tokens.colorNeutralForeground4 }} />
                               <span>
@@ -2008,25 +2382,29 @@ export function StockInView(): React.JSX.Element {
                             aria-label="Print Receiving Slip"
                           />
 
-                          <Button
-                            appearance="subtle"
-                            size="small"
-                            icon={<Edit20Regular className={styles.iconEdit} />}
-                            onClick={() => handleOpenEdit(mov)}
-                            className={styles.actionBtnEdit}
-                            title="Edit Invoice (Right Drawer)"
-                            aria-label="Edit Invoice (Right Drawer)"
-                          />
+                          {canAdjust && (
+                            <>
+                              <Button
+                                appearance="subtle"
+                                size="small"
+                                icon={<Edit20Regular className={styles.iconEdit} />}
+                                onClick={() => handleOpenEdit(mov)}
+                                className={styles.actionBtnEdit}
+                                title="Edit Invoice (Right Drawer)"
+                                aria-label="Edit Invoice (Right Drawer)"
+                              />
 
-                          <Button
-                            appearance="subtle"
-                            size="small"
-                            icon={<Delete20Regular className={styles.iconDelete} />}
-                            onClick={() => handleDelete(mov.id)}
-                            className={styles.actionBtnDelete}
-                            title="Delete Record"
-                            aria-label="Delete Record"
-                          />
+                              <Button
+                                appearance="subtle"
+                                size="small"
+                                icon={<Delete20Regular className={styles.iconDelete} />}
+                                onClick={() => handleDelete(mov.id)}
+                                className={styles.actionBtnDelete}
+                                title="Reverse Entry"
+                                aria-label="Reverse Entry"
+                              />
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -2035,6 +2413,21 @@ export function StockInView(): React.JSX.Element {
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Pagination Bar */}
+        <div style={{ padding: '4px 12px', borderTop: `1px solid ${tokens.colorNeutralStroke2}`, backgroundColor: tokens.colorNeutralBackground1 }}>
+          <Pager
+            page={page}
+            pageCount={pageCount}
+            setPage={setPage}
+            total={total}
+            from={from}
+            to={to}
+            pageSize={pageSize}
+            onPageSizeChange={setPageSize}
+            noun="records"
+          />
         </div>
       </div>
 
@@ -2116,6 +2509,7 @@ export function StockInView(): React.JSX.Element {
                         label="Quantity (Units)"
                         required
                         type="number"
+                        step="any"
                         placeholder="1"
                         value={field.value !== undefined ? String(field.value) : ''}
                         onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
@@ -2179,12 +2573,7 @@ export function StockInView(): React.JSX.Element {
                   control={editForm.control}
                   name="date"
                   render={({ field }) => (
-                    <CustomInput
-                      label="Transaction Date & Time"
-                      type="datetime-local"
-                      value={field.value || ''}
-                      onChange={field.onChange}
-                    />
+                    <CustomDateTimeField label="Transaction Date & Time" value={field.value || ''} onChange={field.onChange} />
                   )}
                 />
               </div>

@@ -95,8 +95,8 @@ export async function initializeDatabase(database: PrismaClient = getPrisma()): 
       "skuCode" TEXT,
       "rackLocation" TEXT,
       "unit" TEXT,
-      "minThreshold" INTEGER,
-      "openingStock" INTEGER,
+      "minThreshold" REAL,
+      "openingStock" REAL,
       "prepTime" INTEGER,
       "displayOrder" INTEGER DEFAULT 0,
       "tags" TEXT,
@@ -143,7 +143,7 @@ export async function initializeDatabase(database: PrismaClient = getPrisma()): 
       "productId" TEXT,
       "name" TEXT NOT NULL,
       "unitPrice" REAL NOT NULL,
-      "quantity" INTEGER NOT NULL,
+      "quantity" REAL NOT NULL,
       "variantLabel" TEXT,
       "notes" TEXT,
       FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE CASCADE,
@@ -158,7 +158,7 @@ export async function initializeDatabase(database: PrismaClient = getPrisma()): 
       "productId" TEXT NOT NULL,
       "productName" TEXT NOT NULL,
       "type" TEXT NOT NULL,
-      "quantity" INTEGER NOT NULL,
+      "quantity" REAL NOT NULL,
       "unitCost" REAL,
       "unitPrice" REAL,
       "reason" TEXT,
@@ -260,6 +260,32 @@ export async function initializeDatabase(database: PrismaClient = getPrisma()): 
     )
   `);
 
+  // Quotations / estimates (previously kept only on the till that created them)
+  await database.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "Quotation" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "quoteNumber" TEXT NOT NULL,
+      "module" TEXT NOT NULL DEFAULT 'minimart',
+      "customerName" TEXT NOT NULL,
+      "customerPhone" TEXT,
+      "customerAddress" TEXT,
+      "lines" TEXT NOT NULL,
+      "subtotal" REAL NOT NULL DEFAULT 0,
+      "discountPercent" REAL NOT NULL DEFAULT 0,
+      "discountAmount" REAL NOT NULL DEFAULT 0,
+      "taxAmount" REAL,
+      "totalAmount" REAL NOT NULL DEFAULT 0,
+      "validUntil" DATETIME NOT NULL,
+      "notes" TEXT,
+      "terms" TEXT,
+      "status" TEXT NOT NULL DEFAULT 'draft',
+      "convertedOrderId" TEXT,
+      "convertedAt" DATETIME,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL
+    )
+  `);
+
   await database.$executeRawUnsafe(`
     CREATE TABLE IF NOT EXISTS "OrderRefund" (
       "id" TEXT NOT NULL PRIMARY KEY,
@@ -292,14 +318,191 @@ export async function initializeDatabase(database: PrismaClient = getPrisma()): 
     /* Ignore if column already exists */
   }
 
-  // POS tile board: category colour, icon and order
-  for (const col of [`"color" TEXT`, `"icon" TEXT`, `"displayOrder" INTEGER DEFAULT 0`]) {
+  // POS tile board: category colour, icon, order, and per-category units/variants
+  for (const col of [`"color" TEXT`, `"icon" TEXT`, `"displayOrder" INTEGER DEFAULT 0`, `"suggestedUnits" TEXT`, `"suggestedSizes" TEXT`]) {
     try {
       await database.$executeRawUnsafe(`ALTER TABLE "Category" ADD COLUMN ${col}`);
     } catch {
       /* Ignore if column already exists */
     }
   }
+
+  // Stock manager (Phase 2): batch / expiry on products, vendor + invoice details on movements
+  for (const col of [
+    `"batchNumber" TEXT`, `"expiryDate" TEXT`, `"recipe" TEXT`, `"itemRole" TEXT`, `"barcode" TEXT`,
+    `"primaryUnit" TEXT`, `"secondaryUnit" TEXT`, `"conversionRate" REAL`, `"secondaryPrice" REAL`,
+    `"genericName" TEXT`, `"packUnits" TEXT`,
+  ]) {
+    try {
+      await database.$executeRawUnsafe(`ALTER TABLE "Product" ADD COLUMN ${col}`);
+    } catch {
+      /* Ignore if column already exists */
+    }
+  }
+  for (const col of [
+    `"vendorName" TEXT`, `"referenceInvoice" TEXT`, `"batchNumber" TEXT`, `"expiryDate" TEXT`,
+    `"createdBy" TEXT`, `"reversalOf" TEXT`, `"reversedAt" DATETIME`, `"reversedBy" TEXT`,
+    `"correctionOf" TEXT`, `"variantAllocations" TEXT`,
+  ]) {
+    try {
+      await database.$executeRawUnsafe(`ALTER TABLE "StockMovement" ADD COLUMN ${col}`);
+    } catch {
+      /* Ignore if column already exists */
+    }
+  }
+
+  await database.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "Vendor" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "name" TEXT NOT NULL,
+      "companyName" TEXT,
+      "contactPerson" TEXT,
+      "phone" TEXT,
+      "email" TEXT,
+      "address" TEXT,
+      "category" TEXT,
+      "notes" TEXT,
+      "openingBalance" REAL NOT NULL DEFAULT 0,
+      "currentBalance" REAL NOT NULL DEFAULT 0,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL
+    )
+  `);
+
+  await database.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "VendorTransaction" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "vendorId" TEXT NOT NULL,
+      "type" TEXT NOT NULL,
+      "amount" REAL NOT NULL,
+      "balanceAfter" REAL NOT NULL,
+      "description" TEXT,
+      "billId" TEXT,
+      "paymentMethod" TEXT,
+      "date" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY ("vendorId") REFERENCES "Vendor"("id") ON DELETE CASCADE
+    )
+  `);
+
+  await database.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "PurchaseBill" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "billNumber" TEXT NOT NULL,
+      "vendorId" TEXT,
+      "vendorName" TEXT NOT NULL,
+      "vendorPhone" TEXT,
+      "billDate" TEXT NOT NULL,
+      "lines" TEXT NOT NULL,
+      "subtotal" REAL NOT NULL DEFAULT 0,
+      "discountAmount" REAL NOT NULL DEFAULT 0,
+      "taxAmount" REAL NOT NULL DEFAULT 0,
+      "grandTotal" REAL NOT NULL DEFAULT 0,
+      "paidAmount" REAL NOT NULL DEFAULT 0,
+      "paymentMode" TEXT NOT NULL DEFAULT 'cash',
+      "paymentStatus" TEXT NOT NULL DEFAULT 'unpaid',
+      "notes" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL
+    )
+  `);
+  await database.$executeRawUnsafe(`CREATE UNIQUE INDEX IF NOT EXISTS "PurchaseBill_billNumber_key" ON "PurchaseBill"("billNumber")`);
+  for (const [table, col] of [["VendorTransaction", `"createdBy" TEXT`], ["PurchaseBill", `"createdBy" TEXT`]]) {
+    try {
+      await database.$executeRawUnsafe(`ALTER TABLE "${table}" ADD COLUMN ${col}`);
+    } catch {
+      /* Ignore if column already exists */
+    }
+  }
+
+  // Payment details sent by the POS (orders were rejected without these columns)
+  for (const col of [`"paymentMode" TEXT`, `"customerPhone" TEXT`, `"splitPayments" TEXT`, `"customerId" TEXT`]) {
+    try {
+      await database.$executeRawUnsafe(`ALTER TABLE "Order" ADD COLUMN ${col}`);
+    } catch {
+      /* Ignore if column already exists */
+    }
+  }
+
+  // Customer profile fields the khata screens send (account creation was rejected without them)
+  for (const [table, col] of [
+    ["CustomerKhata", `"cnic" TEXT`],
+    ["CustomerKhata", `"customerType" TEXT DEFAULT 'retail'`],
+    ["CustomerKhata", `"dueDays" INTEGER DEFAULT 30`],
+    ["KhataTransaction", `"paymentMethod" TEXT`],
+    ["KhataTransaction", `"reversalOf" TEXT`],
+    ["OrderRefund", `"creditNoteNo" TEXT`],
+    ["Quotation", `"revisionOf" TEXT`],
+    ["Quotation", `"advanceAmount" REAL NOT NULL DEFAULT 0`],
+    ["Quotation", `"advanceKhataId" TEXT`],
+    ["Quotation", `"sales" TEXT`],
+    ["StockMovement", `"vendorId" TEXT`],
+    ["PurchaseBill", `"freightAmount" REAL NOT NULL DEFAULT 0`],
+    ["Vendor", `"archivedAt" DATETIME`],
+    ["Vendor", `"creditDays" INTEGER NOT NULL DEFAULT 30`],
+    ["Product", `"archivedAt" DATETIME`],
+    ["Category", `"profile" TEXT`],
+    ["Order", `"createdBy" TEXT`],
+    ["Expense", `"createdBy" TEXT`],
+  ]) {
+    try {
+      await database.$executeRawUnsafe(`ALTER TABLE "${table}" ADD COLUMN ${col}`);
+    } catch {
+      /* Ignore if column already exists */
+    }
+  }
+
+  try {
+    await database.$executeRawUnsafe(`ALTER TABLE "OrderItem" ADD COLUMN "selectedUnit" TEXT`);
+  } catch {
+    /* Ignore if column already exists */
+  }
+
+  await database.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "StockAlert" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "productId" TEXT NOT NULL,
+      "productName" TEXT NOT NULL,
+      "level" TEXT NOT NULL,
+      "stockAtAlert" REAL NOT NULL,
+      "limitAtAlert" REAL,
+      "status" TEXT NOT NULL DEFAULT 'open',
+      "readAt" DATETIME,
+      "snoozedUntil" DATETIME,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "resolvedAt" DATETIME
+    )
+  `);
+  await database.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "StockAlert_productId_status_idx" ON "StockAlert"("productId", "status")`);
+
+  // Batch-wise stock (FEFO). Quantity columns elsewhere are declared INTEGER on older
+  // databases; SQLite still stores decimals in them, so no table rebuild is needed.
+  await database.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "StockBatch" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "productId" TEXT NOT NULL,
+      "movementId" TEXT NOT NULL,
+      "batchNumber" TEXT,
+      "expiryDate" TEXT,
+      "quantity" REAL NOT NULL,
+      "remaining" REAL NOT NULL,
+      "unitCost" REAL,
+      "receivedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await database.$executeRawUnsafe(`CREATE UNIQUE INDEX IF NOT EXISTS "StockBatch_movementId_key" ON "StockBatch"("movementId")`);
+  await database.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "StockBatch_productId_idx" ON "StockBatch"("productId")`);
+  await database.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "BatchAllocation" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "movementId" TEXT NOT NULL,
+      "batchId" TEXT NOT NULL,
+      "quantity" REAL NOT NULL,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await database.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BatchAllocation_movementId_idx" ON "BatchAllocation"("movementId")`);
+  await database.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "VendorTransaction_vendorId_idx" ON "VendorTransaction"("vendorId")`);
 
   isInitialized = true;
 }

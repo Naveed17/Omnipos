@@ -64,8 +64,8 @@ export const useProductsCatalogStyles = makeStyles({
     },
   },
   tableCard: {
-    backgroundColor: '#ffffff',
-    borderRadius: '8px',
+    backgroundColor: tokens.colorNeutralBackground1,
+    borderRadius: '16px',
     boxShadow: '0 4px 20px -2px rgba(0, 0, 0, 0.05), 0 2px 6px -1px rgba(0, 0, 0, 0.02)',
     borderTopWidth: '1px', borderBottomWidth: '1px', borderLeftWidth: '1px', borderRightWidth: '1px',
     borderTopStyle: 'solid', borderBottomStyle: 'solid', borderLeftStyle: 'solid', borderRightStyle: 'solid',
@@ -766,6 +766,8 @@ export const useProductsCatalogStyles = makeStyles({
   thCategory: {
     padding: '14px 14px',
     width: '16%',
+    minWidth: '150px',
+    whiteSpace: 'nowrap',
     fontWeight: 600,
     fontSize: '11px',
     color: tokens.colorNeutralForeground2,
@@ -968,6 +970,7 @@ export const useProductsCatalogStyles = makeStyles({
     borderTopStyle: 'solid', borderBottomStyle: 'solid', borderLeftStyle: 'solid', borderRightStyle: 'solid',
     borderTopColor: tokens.colorNeutralStroke2, borderBottomColor: tokens.colorNeutralStroke2, borderLeftColor: tokens.colorNeutralStroke2, borderRightColor: tokens.colorNeutralStroke2,
     width: 'fit-content',
+    whiteSpace: 'nowrap',
   },
   statusAvailable: {
     display: 'inline-flex',
@@ -1056,7 +1059,7 @@ export const useProductsCatalogStyles = makeStyles({
     color: tokens.colorNeutralForeground2,
     transition: 'all 0.15s ease',
     ':hover': {
-      backgroundColor: '#ffffff',
+      backgroundColor: tokens.colorNeutralBackground1Hover,
       color: tokens.colorNeutralForeground1,
       boxShadow: '0 1px 4px rgba(0,0,0,0.08)',
     },

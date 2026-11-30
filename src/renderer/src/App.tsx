@@ -14,13 +14,16 @@ import { ExpensesView } from '@/features/expenses/ExpensesView';
 import { ReportsAnalyticsView } from '@/features/reports/ReportsAnalyticsView';
 import { WebStoreView } from '@/features/web-store/WebStoreView';
 import { AdminSettingsView } from '@/features/admin/AdminSettingsView';
+import { ActivityLogView } from '@/features/activity/ActivityLogView';
 import { ProductsCatalogView } from '@/features/catalog/ProductsCatalogView';
+import { CatalogDashboardView } from '@/features/catalog/CatalogDashboardView';
 import { CategoriesView } from '@/features/catalog/CategoriesView';
 import { AddProductView } from '@/features/catalog/AddProductView';
 import { ProductDetailsView } from '@/features/catalog/ProductDetailsView';
 import { BarcodeLabelGeneratorView } from '@/features/catalog/BarcodeLabelGeneratorView';
 import { QuotationsView } from '@/features/quotations/QuotationsView';
 import { CustomersView } from '@/features/customers/CustomersView';
+import { OrdersDirectoryView } from '@/features/orders/OrdersDirectoryView';
 import { LoginView } from '@/features/auth/LoginView';
 import { AuthProvider, useAuth } from '@/features/auth/AuthContext';
 import { LicenseModulesProvider, useLicense } from '@/features/auth/LicenseModulesContext';
@@ -28,9 +31,26 @@ import { LicensePage } from '@/features/auth/LicensePage';
 import { LicenseDisabledOverlay } from '@/features/auth/LicenseDisabledOverlay';
 import { RouteAccessGate, getDefaultAccessibleRoute } from '@/components/RouteAccessGate';
 import { FastFoodDashboardView } from '@/features/dashboard/FastFoodDashboardView';
+import { PendingSalesResync } from '@/components/shell/PendingSalesResync';
+import { PurchaseBillModal } from '@/features/inventory/PurchaseBillModal';
+import { StockLockProvider, useStockLock } from '@/features/inventory/StockLockContext';
+import { StockLockDialog, StockLockGate } from '@/features/inventory/StockLockGate';
 import { makeStyles, Spinner, tokens } from '@fluentui/react-components';
 
 import { getOrCreateBrowserHwid, getWebLicenseApiBase } from '@/lib/webLicense';
+import { resetTenantMeta } from '@/lib/api';
+import { isDeviceOrKeyRemovedError } from '@shared/licenseStatus';
+
+function clearLocalRendererLicense(): void {
+  localStorage.removeItem('omnipos_active_key');
+  localStorage.removeItem('omnipos_license_key');
+  localStorage.removeItem('omnipos_active_schema');
+  localStorage.removeItem('omnipos_cached_modules');
+  localStorage.removeItem('omnipos_business_profiles');
+  localStorage.removeItem('omnipos_user_session');
+  document.cookie = 'omnipos_user_session=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;';
+  resetTenantMeta();
+}
 
 export interface PosLicenseGate {
   state: 'ok' | 'none' | 'blocked';
@@ -99,18 +119,78 @@ const useStyles = makeStyles({
 function ProtectedShellLayout(): React.JSX.Element {
   const styles = useStyles();
   const { isAuthenticated } = useAuth();
+  const [isGlobalGrnOpen, setIsGlobalGrnOpen] = useState(false);
+  const [globalGrnVendorId, setGlobalGrnVendorId] = useState<string | undefined>();
+
+  useEffect(() => {
+    const handleOpenGrn = (e: any) => {
+      setGlobalGrnVendorId(e.detail?.vendorId);
+      setIsGlobalGrnOpen(true);
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Universal F8 or Alt+G to open GRN (Receive Delivery) popup from anywhere in the app
+      if (e.key === 'F8' || (e.altKey && e.key.toLowerCase() === 'g')) {
+        e.preventDefault();
+        setIsGlobalGrnOpen((prev) => !prev);
+      }
+    };
+
+    window.addEventListener('omnipos:open-grn' as any, handleOpenGrn);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('omnipos:open-grn' as any, handleOpenGrn);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, []);
 
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
   }
 
   return (
-    <div className={styles.shellLayout}>
-      <FluentSidebar />
-      <main className={styles.mainContent}>
-        <Outlet />
-      </main>
-    </div>
+    <StockLockProvider>
+      <div className={styles.shellLayout}>
+        <PendingSalesResync />
+        <FluentSidebar />
+        <main className={styles.mainContent}>
+          <Outlet />
+        </main>
+        <GlobalReceiveDelivery
+          isOpen={isGlobalGrnOpen}
+          vendorId={globalGrnVendorId}
+          onClose={() => {
+            setIsGlobalGrnOpen(false);
+            setGlobalGrnVendorId(undefined);
+          }}
+        />
+      </div>
+    </StockLockProvider>
+  );
+}
+
+/**
+ * Receive delivery (GRN), opened from anywhere (F8 / Alt+G), behind the stock PIN lock. Once
+ * unlocked for this opening, the bill stays mounted under the PIN dialog if the lock comes back,
+ * so nothing typed is lost.
+ */
+function GlobalReceiveDelivery({ isOpen, vendorId, onClose }: { isOpen: boolean; vendorId?: string; onClose: () => void }): React.JSX.Element {
+  const { locked } = useStockLock();
+  const [unlockedOnce, setUnlockedOnce] = useState(false);
+  useEffect(() => {
+    if (!isOpen) setUnlockedOnce(false);
+    else if (!locked) setUnlockedOnce(true);
+  }, [isOpen, locked]);
+  return (
+    <>
+      <PurchaseBillModal
+        isOpen={isOpen && (unlockedOnce || !locked)}
+        obscured={locked}
+        onClose={onClose}
+        initialVendorId={vendorId}
+      />
+      <StockLockDialog open={isOpen && locked} onCancel={onClose} />
+    </>
   );
 }
 
@@ -130,6 +210,9 @@ export default function App(): React.JSX.Element {
     try {
       if (window.posApi?.license?.gate) {
         const next = await window.posApi.license.gate();
+        if (next.state === 'none') {
+          clearLocalRendererLicense();
+        }
         setGate(next);
         if (next.state === 'ok') {
           if ((next as any).businessProfiles) {
@@ -164,35 +247,36 @@ export default function App(): React.JSX.Element {
             body: JSON.stringify({ key: savedKey, hwid }),
           });
 
-          if (res.ok) {
-            const data = await res.json();
-            if (!data.valid) {
-              if (data.code === 'not_found' || data.code === 'device') {
-                // Key removed or device unlinked
-                localStorage.removeItem('omnipos_active_key');
-                localStorage.removeItem('omnipos_active_schema');
-                setGate({ state: 'none' });
-              } else {
-                setGate({
-                  state: 'blocked',
-                  reason: data.error || 'This license has been suspended by the administrator.',
-                });
-              }
+          if (res.status >= 500) {
+            throw new Error(`Server temporary error: ${res.status}`);
+          }
+
+          const data = await res.json().catch(() => ({}));
+          if (!data.valid || !res.ok) {
+            if (isDeviceOrKeyRemovedError(res.status, data.code, data.error)) {
+              // Key removed or device unlinked -> clear previous local key and show Add Key screen
+              clearLocalRendererLicense();
+              setGate({
+                state: 'none',
+                reason: String(data.error || '').trim() || undefined,
+              });
             } else {
-              if (data.schemaId) {
-                localStorage.setItem('omnipos_active_schema', data.schemaId);
-              }
-              if (data.modules) {
-                localStorage.setItem('omnipos_cached_modules', JSON.stringify(data.modules));
-              }
-              if (data.businessProfiles) {
-                localStorage.setItem('omnipos_business_profiles', JSON.stringify(data.businessProfiles));
-              }
-              setGate({ state: 'ok', modules: data.modules });
+              setGate({
+                state: 'blocked',
+                reason: data.error || 'This license has been suspended by the administrator.',
+              });
             }
           } else {
-            // If offline, check if previously cached as ok
-            setGate((prev) => prev ?? { state: 'ok' });
+            if (data.schemaId) {
+              localStorage.setItem('omnipos_active_schema', data.schemaId);
+            }
+            if (data.modules) {
+              localStorage.setItem('omnipos_cached_modules', JSON.stringify(data.modules));
+            }
+            if (data.businessProfiles) {
+              localStorage.setItem('omnipos_business_profiles', JSON.stringify(data.businessProfiles));
+            }
+            setGate({ state: 'ok', modules: data.modules });
           }
         } catch {
           // Network offline resilience
@@ -247,7 +331,7 @@ export default function App(): React.JSX.Element {
 
   // Not activated yet -> Show License Page
   if (gate.state === 'none') {
-    return <LicensePage onActivated={() => void refreshGate()} />;
+    return <LicensePage initialNotice={gate.reason} onActivated={() => void refreshGate()} />;
   }
 
   // License blocked / disabled from backend -> Show Disabled Overlay
@@ -319,6 +403,17 @@ export default function App(): React.JSX.Element {
 
             <Route path="/pos/paint" element={<Navigate to="/pos/omnimart" replace />} />
 
+            {/* Bills & Invoices Directory */}
+            <Route
+              path="/orders"
+              element={
+                <RouteAccessGate>
+                  <OrdersDirectoryView />
+                </RouteAccessGate>
+              }
+            />
+            <Route path="/bills" element={<Navigate to="/orders" replace />} />
+
             {/* Kitchen Display KDS */}
             <Route
               path="/kitchen"
@@ -360,8 +455,22 @@ export default function App(): React.JSX.Element {
             >
               <Route index element={<InventoryDashboardView />} />
               <Route path="dashboard" element={<InventoryDashboardView />} />
-              <Route path="stock-in" element={<StockInView />} />
-              <Route path="stock-out" element={<StockOutView />} />
+              <Route
+                path="stock-in"
+                element={
+                  <StockLockGate screen="Stock In">
+                    <StockInView />
+                  </StockLockGate>
+                }
+              />
+              <Route
+                path="stock-out"
+                element={
+                  <StockLockGate screen="Stock Out">
+                    <StockOutView />
+                  </StockLockGate>
+                }
+              />
               <Route path="vendors" element={<VendorsView />} />
               <Route path="ledger" element={<StockLedgerView />} />
             </Route>
@@ -391,7 +500,7 @@ export default function App(): React.JSX.Element {
               path="/catalog"
               element={
                 <RouteAccessGate moduleKey="catalog">
-                  <ProductsCatalogView />
+                  <CatalogDashboardView />
                 </RouteAccessGate>
               }
             />
@@ -421,6 +530,22 @@ export default function App(): React.JSX.Element {
             />
             <Route
               path="/catalog/new"
+              element={
+                <RouteAccessGate moduleKey="catalog">
+                  <AddProductView />
+                </RouteAccessGate>
+              }
+            />
+            <Route
+              path="/catalog/edit/:id"
+              element={
+                <RouteAccessGate moduleKey="catalog">
+                  <AddProductView />
+                </RouteAccessGate>
+              }
+            />
+            <Route
+              path="/catalog/products/edit/:id"
               element={
                 <RouteAccessGate moduleKey="catalog">
                   <AddProductView />
@@ -498,6 +623,16 @@ export default function App(): React.JSX.Element {
               element={
                 <RouteAccessGate moduleKey="webStore">
                   <WebStoreView />
+                </RouteAccessGate>
+              }
+            />
+
+            {/* Activity log: who did what (admins) */}
+            <Route
+              path="/activity-log"
+              element={
+                <RouteAccessGate moduleKey="admin">
+                  <ActivityLogView />
                 </RouteAccessGate>
               }
             />

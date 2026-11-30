@@ -29,6 +29,32 @@ import { useLicense } from '@/features/auth/LicenseModulesContext';
 import { offlineDb, LocalOrder } from '@/lib/offlineDb';
 import { Product } from '@/lib/types';
 import { useFastFoodDashboardStyles } from './fastFoodDashboard.styles';
+import { useQuery } from '@tanstack/react-query';
+import { resolveApiUrl, getTenantHeaders } from '@/lib/api';
+import { getStockStatus } from '@/lib/stockStatus';
+
+interface KitchenTicketRow {
+  id: string;
+  status: 'pending' | 'cooking' | 'ready' | 'served';
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Live kitchen tickets (pending / cooking / ready) from the backend; [] when unreachable. */
+async function fetchKitchenTickets(): Promise<KitchenTicketRow[]> {
+  try {
+    const base = await resolveApiUrl();
+    const headers = await getTenantHeaders();
+    const res = await fetch(`${base}/api/kitchen/tickets`, { headers });
+    return res.ok ? await res.json() : [];
+  } catch {
+    return [];
+  }
+}
+
+const minutesSince = (iso: string) => Math.max(0, (Date.now() - new Date(iso).getTime()) / 60000);
+const avgMinutes = (rows: KitchenTicketRow[], field: 'createdAt' | 'updatedAt') =>
+  rows.length ? Math.round(rows.reduce((sum, t) => sum + minutesSince(t[field]), 0) / rows.length) : 0;
 
 type DashboardTab = 'fastfood' | 'minimart';
 type DateRange = 'today' | 'week' | 'month';
@@ -69,6 +95,29 @@ export function FastFoodDashboardView(): React.JSX.Element {
     isCurrentHour: boolean;
     hourOrders: LocalOrder[];
   } | null>(null);
+
+  // Kitchen (KOT) panels only for businesses whose licence includes the kitchen module
+  const showKitchen = hasKitchen && hasFastFood && activeTab === 'fastfood';
+
+  const { data: kitchenTickets = [] } = useQuery<KitchenTicketRow[]>({
+    queryKey: ['kitchen-tickets', 'dashboard'],
+    queryFn: fetchKitchenTickets,
+    enabled: showKitchen,
+    refetchInterval: 15000,
+  });
+  const kitchenStats = useMemo(() => {
+    const queued = kitchenTickets.filter((t) => t.status === 'pending');
+    const cooking = kitchenTickets.filter((t) => t.status === 'cooking');
+    const ready = kitchenTickets.filter((t) => t.status === 'ready');
+    return {
+      queued: queued.length,
+      cooking: cooking.length,
+      ready: ready.length,
+      inKitchen: queued.length + cooking.length,
+      avgWait: avgMinutes(queued, 'createdAt'),
+      avgPrep: avgMinutes(cooking, 'updatedAt'),
+    };
+  }, [kitchenTickets]);
 
   // Load orders and products from offlineDb
   const loadData = async () => {
@@ -140,6 +189,19 @@ export function FastFoodDashboardView(): React.JSX.Element {
     });
   }, [orders, activeTab, dateRange]);
 
+  // Kitchen items (fast-food stock) that are low or out
+  const kitchenLowStock = useMemo(
+    () =>
+      products
+        .filter((p) => p.module === 'fastfood')
+        .filter((p) => {
+          const st = getStockStatus(p);
+          return st === 'low' || st === 'out';
+        })
+        .sort((a, b) => (Number(a.openingStock) || 0) - (Number(b.openingStock) || 0)),
+    [products]
+  );
+
   // Key KPI Calculations
   const metrics = React.useMemo(() => {
     let totalRevenue = 0;
@@ -164,7 +226,8 @@ export function FastFoodDashboardView(): React.JSX.Element {
       const discountAmt = Math.max(0, orderSubtotal - orderTotal);
       totalGrossSales += orderSubtotal;
       totalDiscounts += discountAmt;
-      totalRevenue += orderTotal;
+      // Revenue is what was kept: returns on this bill come off it
+      totalRevenue += orderTotal - Number(o.refundedAmount || 0);
 
       if (o.stage === 'paid') completedCount++;
       else if (o.stage === 'kot') inKitchenCount++;
@@ -242,7 +305,7 @@ export function FastFoodDashboardView(): React.JSX.Element {
           const ordTot = typeof o.totalAmount === 'number' && o.totalAmount >= 0
             ? o.totalAmount
             : Math.max(0, ordSub - (ordSub * (o.discountPercent || 0)) / 100);
-          revenueInHour += ordTot;
+          revenueInHour += ordTot - Number(o.refundedAmount || 0);
           hourOrders.push(o);
         }
       });
@@ -322,32 +385,75 @@ export function FastFoodDashboardView(): React.JSX.Element {
     };
   }, [hourlyData]);
 
-  // Donut chart calculations
+  // Donut chart: order types for fast food, payment methods (by amount) for the mart
   const donutData = React.useMemo(() => {
-    const total = metrics.totalOrders || 1;
-    const dineInPct = Math.round((metrics.dineInCount / total) * 100);
-    const takeawayPct = Math.round((metrics.takeawayCount / total) * 100);
-    const deliveryPct = Math.max(0, 100 - dineInPct - takeawayPct);
+    const C = 439.82; // circumference for r = 70
+    type Seg = { key: string; label: string; color: string; value: number; display: string };
+    let segments: Seg[];
+    let centerValue: string;
+    let centerLabel: string;
+    let subtitle: string;
 
-    // Circumference for r=70 is 2 * PI * 70 = 439.82
-    const C = 439.82;
-    const stroke1 = (dineInPct / 100) * C;
-    const stroke2 = (takeawayPct / 100) * C;
-    const stroke3 = (deliveryPct / 100) * C;
+    if (activeTab === 'fastfood') {
+      segments = [
+        { key: 'dine-in', label: 'Dine-In', color: '#E51937', value: metrics.dineInCount, display: String(metrics.dineInCount) },
+        { key: 'takeaway', label: 'Takeaway', color: '#F59E0B', value: metrics.takeawayCount, display: String(metrics.takeawayCount) },
+        { key: 'delivery', label: 'Delivery', color: '#10B981', value: metrics.deliveryCount, display: String(metrics.deliveryCount) },
+      ];
+      centerValue = String(metrics.totalOrders);
+      centerLabel = 'Total orders';
+      subtitle = 'Dine-In, Takeaway, and Delivery orders';
+    } else {
+      // Sales amount per payment method; split bills count each part separately
+      const amounts: Record<string, number> = { cash: 0, card: 0, online: 0, khata: 0, other: 0 };
+      const bucket = (mode?: string) => {
+        const m = (mode || 'cash').toLowerCase();
+        if (m === 'cash') return 'cash';
+        if (m === 'card') return 'card';
+        if (m === 'online' || m === 'bank' || m === 'easypaisa' || m === 'jazzcash') return 'online';
+        if (m === 'khata' || m === 'credit' || m === 'udhaar') return 'khata';
+        return 'other';
+      };
+      for (const o of filteredOrders) {
+        if (o.stage && o.stage !== 'paid' && o.stage !== 'refunded') continue; // only settled bills have a payment method
+        const subtotal = o.lines.reduce((sum, l) => sum + (l.unitPrice || 0) * (l.quantity || 1), 0);
+        const total =
+          typeof o.totalAmount === 'number' && o.totalAmount >= 0
+            ? o.totalAmount
+            : Math.max(0, subtotal - (subtotal * (o.discountPercent || 0)) / 100);
+        const mode = (o as any).paymentMode as string | undefined;
+        const split = (o as any).splitPayments as Record<string, number> | undefined;
+        if (mode === 'split' && split) {
+          for (const [k, v] of Object.entries(split)) amounts[bucket(k)] += Number(v) || 0;
+        } else {
+          amounts[bucket(mode)] += total;
+        }
+      }
+      const fmt = (n: number) => `PKR ${Math.round(n).toLocaleString()}`;
+      segments = [
+        { key: 'cash', label: 'Cash', color: '#10B981', value: amounts.cash, display: fmt(amounts.cash) },
+        { key: 'card', label: 'Card', color: '#2563EB', value: amounts.card, display: fmt(amounts.card) },
+        { key: 'online', label: 'Online / Bank', color: '#8B5CF6', value: amounts.online, display: fmt(amounts.online) },
+        { key: 'khata', label: 'Khata (Credit)', color: '#F59E0B', value: amounts.khata, display: fmt(amounts.khata) },
+        ...(amounts.other > 0 ? [{ key: 'other', label: 'Other', color: '#64748B', value: amounts.other, display: fmt(amounts.other) }] : []),
+      ];
+      const sum = segments.reduce((a, b) => a + b.value, 0);
+      centerValue = sum >= 100000 ? `${Math.round(sum / 1000)}k` : Math.round(sum).toLocaleString();
+      centerLabel = 'PKR collected';
+      subtitle = 'Paid bills by payment method';
+    }
 
-    return {
-      C,
-      dineInPct,
-      takeawayPct,
-      deliveryPct,
-      stroke1,
-      stroke2,
-      stroke3,
-      offset1: 0,
-      offset2: -stroke1,
-      offset3: -(stroke1 + stroke2),
-    };
-  }, [metrics]);
+    const total = segments.reduce((a, b) => a + b.value, 0);
+    let offset = 0;
+    const arcs = segments.map((seg) => {
+      const pct = total > 0 ? Math.round((seg.value / total) * 100) : 0;
+      const stroke = total > 0 ? (seg.value / total) * C : 0;
+      const arc = { ...seg, pct, stroke, offset: -offset };
+      offset += stroke;
+      return arc;
+    });
+    return { C, arcs, centerValue, centerLabel, subtitle };
+  }, [metrics, activeTab, filteredOrders]);
 
   return (
     <div className={mergeClasses(styles.root, isDark ? styles.rootDark : styles.rootLight)}>
@@ -467,10 +573,10 @@ export function FastFoodDashboardView(): React.JSX.Element {
           footer={
             <>
               <span>{metrics.completedCount} paid</span>
-              {activeTab === 'fastfood' && (
+              {showKitchen && (
                 <>
                   <span aria-hidden>·</span>
-                  <span>{metrics.inKitchenCount} in kitchen</span>
+                  <span>{kitchenStats.inKitchen} in kitchen</span>
                 </>
               )}
             </>
@@ -764,7 +870,7 @@ export function FastFoodDashboardView(): React.JSX.Element {
               </h3>
             </div>
             <p className={mergeClasses(styles.chartSub, isDark ? styles.textSecondaryDark : styles.textSecondaryLight)}>
-              Dine-In, Takeaway, and Delivery orders
+              {donutData.subtitle}
             </p>
           </div>
 
@@ -773,93 +879,49 @@ export function FastFoodDashboardView(): React.JSX.Element {
             <svg width="180" height="180" viewBox="0 0 180 180" className={styles.donutSvg}>
               {/* Background Track */}
               <circle cx="90" cy="90" r="70" fill="none" stroke={isDark ? '#333333' : '#EBEBEB'} strokeWidth="18" />
-
-              {/* Segment 1: Dine-In (Red) */}
-              <circle
-                cx="90"
-                cy="90"
-                r="70"
-                fill="none"
-                stroke="#E51937"
-                strokeWidth="18"
-                strokeDasharray={`${donutData.stroke1} ${donutData.C}`}
-                strokeDashoffset={donutData.offset1}
-                strokeLinecap="round"
-                className={styles.donutSegmentDineIn}
-              />
-
-              {/* Segment 2: Takeaway (Amber) */}
-              <circle
-                cx="90"
-                cy="90"
-                r="70"
-                fill="none"
-                stroke="#F59E0B"
-                strokeWidth="18"
-                strokeDasharray={`${donutData.stroke2} ${donutData.C}`}
-                strokeDashoffset={donutData.offset2}
-                strokeLinecap="round"
-              />
-
-              {/* Segment 3: Delivery (Green) */}
-              <circle
-                cx="90"
-                cy="90"
-                r="70"
-                fill="none"
-                stroke="#10B981"
-                strokeWidth="18"
-                strokeDasharray={`${donutData.stroke3} ${donutData.C}`}
-                strokeDashoffset={donutData.offset3}
-                strokeLinecap="round"
-              />
+              {donutData.arcs
+                .filter((a) => a.stroke > 0)
+                .map((a) => (
+                  <circle
+                    key={a.key}
+                    cx="90"
+                    cy="90"
+                    r="70"
+                    fill="none"
+                    stroke={a.color}
+                    strokeWidth="18"
+                    strokeDasharray={`${a.stroke} ${donutData.C}`}
+                    strokeDashoffset={a.offset}
+                    strokeLinecap="butt"
+                  />
+                ))}
             </svg>
 
             {/* Center Label */}
             <div className={styles.donutCenter}>
               <span className={mergeClasses(styles.donutCenterCount, isDark ? styles.textPrimaryDark : styles.textPrimaryLight)}>
-                {metrics.totalOrders}
+                {donutData.centerValue}
               </span>
               <span className={mergeClasses(styles.donutCenterLabel, isDark ? styles.textMutedDark : styles.textMutedLight)}>
-                Total orders
+                {donutData.centerLabel}
               </span>
             </div>
           </div>
 
           {/* Legends */}
           <div className={styles.donutLegendList}>
-            <div className={styles.donutLegendRow}>
-              <div className={styles.donutLegendLeft}>
-                <span className={styles.donutLegendDotRed} />
-                <span className={styles.fw700}>Dine-In</span>
+            {donutData.arcs.map((a) => (
+              <div key={a.key} className={styles.donutLegendRow}>
+                <div className={styles.donutLegendLeft}>
+                  <span style={{ width: 10, height: 10, borderRadius: '50%', backgroundColor: a.color, display: 'inline-block', flexShrink: 0 }} />
+                  <span className={styles.fw700}>{a.label}</span>
+                </div>
+                <div className={styles.donutLegendRight}>
+                  <span className={styles.fw800}>{a.display}</span>
+                  <span className={isDark ? styles.textMutedDark : styles.textMutedLight}>({a.pct}%)</span>
+                </div>
               </div>
-              <div className={styles.donutLegendRight}>
-                <span className={styles.fw800}>{metrics.dineInCount}</span>
-                <span className={isDark ? styles.textMutedDark : styles.textMutedLight}>({donutData.dineInPct}%)</span>
-              </div>
-            </div>
-
-            <div className={styles.donutLegendRow}>
-              <div className={styles.donutLegendLeft}>
-                <span className={styles.donutLegendDotAmber} />
-                <span className={styles.fw700}>Takeaway</span>
-              </div>
-              <div className={styles.donutLegendRight}>
-                <span className={styles.fw800}>{metrics.takeawayCount}</span>
-                <span className={isDark ? styles.textMutedDark : styles.textMutedLight}>({donutData.takeawayPct}%)</span>
-              </div>
-            </div>
-
-            <div className={styles.donutLegendRow}>
-              <div className={styles.donutLegendLeft}>
-                <span className={styles.donutLegendDotGreen} />
-                <span className={styles.fw700}>Delivery</span>
-              </div>
-              <div className={styles.donutLegendRight}>
-                <span className={styles.fw800}>{metrics.deliveryCount}</span>
-                <span className={isDark ? styles.textMutedDark : styles.textMutedLight}>({donutData.deliveryPct}%)</span>
-              </div>
-            </div>
+            ))}
           </div>
         </div>
       </div>
@@ -867,8 +929,9 @@ export function FastFoodDashboardView(): React.JSX.Element {
       {/* ══════════════════════════════════════════════════════════════════════
           LOWER SECTION: LIVE KITCHEN PIPELINE & TOP SELLERS LEADERBOARD
       ══════════════════════════════════════════════════════════════════════ */}
-      <div className={styles.lowerGrid}>
-        {/* ── Live Kitchen Display Status / KOT Pipeline ── */}
+      <div className={styles.lowerGrid} style={showKitchen ? undefined : { gridTemplateColumns: '1fr' }}>
+        {/* ── Live Kitchen Display Status / KOT Pipeline (kitchen module only) ── */}
+        {showKitchen && (
         <div className={mergeClasses(styles.kitchenCard, isDark ? styles.cardDark : styles.cardLight)}>
           <div className={styles.kitchenHeader}>
             <div className={styles.kitchenTitleGroup}>
@@ -876,7 +939,7 @@ export function FastFoodDashboardView(): React.JSX.Element {
                 Live Kitchen Orders (KOT)
               </h3>
               <span className={styles.kitchenInKitchenBadge}>
-                {metrics.inKitchenCount} In Kitchen
+                {kitchenStats.inKitchen} In Kitchen
               </span>
             </div>
 
@@ -899,9 +962,11 @@ export function FastFoodDashboardView(): React.JSX.Element {
                 <span>Queued (KOT)</span>
               </div>
               <div className={styles.stageCount}>
-                {Math.max(1, Math.floor(metrics.inKitchenCount / 2))}
+                {kitchenStats.queued}
               </div>
-              <span className={mergeClasses(styles.stageSub, isDark ? styles.textMutedDark : styles.textMutedLight)}>Avg wait: 2 mins</span>
+              <span className={mergeClasses(styles.stageSub, isDark ? styles.textMutedDark : styles.textMutedLight)}>
+                {kitchenStats.queued ? `Avg wait: ${kitchenStats.avgWait} min` : 'No tickets waiting'}
+              </span>
             </div>
 
             {/* Stage 2: Cooking on Grill / Fryer */}
@@ -911,9 +976,11 @@ export function FastFoodDashboardView(): React.JSX.Element {
                 <span>Cooking / Grill</span>
               </div>
               <div className={mergeClasses(styles.stageCount, styles.stageCountAmber)}>
-                {metrics.inKitchenCount}
+                {kitchenStats.cooking}
               </div>
-              <span className={mergeClasses(styles.stageSub, isDark ? styles.textMutedDark : styles.textMutedLight)}>Avg prep: 8.5 mins</span>
+              <span className={mergeClasses(styles.stageSub, isDark ? styles.textMutedDark : styles.textMutedLight)}>
+                {kitchenStats.cooking ? `Avg on grill: ${kitchenStats.avgPrep} min` : 'Nothing cooking'}
+              </span>
             </div>
 
             {/* Stage 3: Ready for Pickup */}
@@ -923,13 +990,14 @@ export function FastFoodDashboardView(): React.JSX.Element {
                 <span>Ready to Serve</span>
               </div>
               <div className={mergeClasses(styles.stageCount, styles.stageCountGreen)}>
-                {metrics.readyCount || 2}
+                {kitchenStats.ready}
               </div>
               <span className={mergeClasses(styles.stageSub, isDark ? styles.textMutedDark : styles.textMutedLight)}>Tokens on counter</span>
             </div>
           </div>
 
-          {/* Quick Critical Ingredient Inventory Notice */}
+          {/* Kitchen stock notice: real low / out-of-stock kitchen items (hidden when all fine) */}
+          {kitchenLowStock.length > 0 && (
           <div className={mergeClasses(styles.noticeBanner, isDark ? styles.noticeBannerDark : styles.noticeBannerLight)}>
             <div className={styles.noticeLeft}>
               <AlertUrgent20Filled className={styles.noticeIcon} />
@@ -938,7 +1006,11 @@ export function FastFoodDashboardView(): React.JSX.Element {
                   Kitchen stock notice
                 </div>
                 <div className={mergeClasses(styles.noticeSub, isDark ? styles.textMutedDark : styles.textMutedLight)}>
-                  Burger Buns (35 left) • Cooking Oil (Sufficient) • Mozzarella Cheese (Good)
+                  {kitchenLowStock
+                    .slice(0, 3)
+                    .map((p) => (getStockStatus(p) === 'out' ? `${p.name} (out)` : `${p.name} (${p.openingStock} left)`))
+                    .join(' • ')}
+                  {kitchenLowStock.length > 3 ? ` • +${kitchenLowStock.length - 3} more` : ''}
                 </div>
               </div>
             </div>
@@ -950,7 +1022,9 @@ export function FastFoodDashboardView(): React.JSX.Element {
               Restock
             </button>
           </div>
+          )}
         </div>
+        )}
 
         {/* ── Top 5 Bestsellers Podium / Ranking ── */}
         <div className={mergeClasses(styles.leaderboardCard, isDark ? styles.cardDark : styles.cardLight)}>

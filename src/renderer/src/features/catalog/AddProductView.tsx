@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams, useParams, useLocation } from 'react-router-dom';
 import {
   makeStyles,
   tokens,
@@ -10,7 +10,8 @@ import {
   Textarea,
   Dialog,
   DialogSurface,
-  mergeClasses } from '@fluentui/react-components';
+  mergeClasses
+} from '@fluentui/react-components';
 import {
   ArrowLeft20Regular,
   Save20Regular,
@@ -27,7 +28,7 @@ import {
   Scales20Regular,
   Flash20Regular,
   Checkmark16Filled,
-  Calendar20Regular,
+  BarcodeScanner20Regular,
 } from '@fluentui/react-icons';
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useForm, Controller } from 'react-hook-form';
@@ -37,7 +38,8 @@ import { posApi } from '@/lib/api';
 import { Product, Category, ModuleKey, ProductVariant } from '@shared/types';
 import { uid, formatPKR } from '@/lib/utils';
 import { TablePageSkeleton } from '@/components/skeletons/PageSkeletons';
-import { useAppToast } from '../../context/AppNotificationContext';
+import { useAppToast, useConfirmDialog } from '../../context/AppNotificationContext';
+import { belowCostWarning, marginPercent } from '@/lib/pricing';
 import {
   CATEGORY_PROFILES,
   detectCategoryProfile,
@@ -50,10 +52,18 @@ import {
   isSanitaryCategory,
   ALL_PROFILE_OPTIONS,
   getFilteredProfileOptions,
+  resolveStoreModules,
 } from '@/lib/categoryProfiles';
 import { UNIT_OPTIONS } from '@/lib/units';
 import { useLicense } from '@/features/auth/LicenseModulesContext';
 import { CustomInput, CustomSelect } from '@/components/ui';
+import { ProductAutocomplete } from '@/components/common/ProductAutocomplete';
+import { PackLevelsEditor, PackRow, packRowsFromProduct, validatePackRows, packFieldsToSave } from './PackLevelsEditor';
+import { getPackExamples, packChainLabel } from './packExamples';
+import {
+  CategoryUnitsVariantsPicker,
+  getDefaultCategoryUnitsAndSizes,
+} from './CategoryUnitsVariantsPicker';
 import {
   Tag,
   Circle,
@@ -81,6 +91,8 @@ import {
 } from 'lucide-react';
 import { setLocalVariantRegistry } from '@/lib/variants';
 import { CategoryProfile } from '@/lib/types';
+import { getLowStockDefault } from '@/lib/stockStatus';
+import { useBarcodeScanner } from '@/lib/useBarcodeScanner';
 
 export const PRICING_TYPES_FASTFOOD = [
   {
@@ -342,8 +354,31 @@ export const ALL_RETAIL_PRICING_TYPES: PricingTypeItem[] = [
   PRICING_TYPE_CUSTOM,
 ];
 
-export function getPricingTypesForProfile(profile: CategoryProfile, categoryName?: string, showAll: boolean = false): PricingTypeItem[] {
+export function getPricingTypesForProfile(
+  profile: CategoryProfile,
+  categoryName?: string,
+  showAll: boolean = false,
+  categoryObj?: Category,
+): PricingTypeItem[] {
   if (showAll) return ALL_RETAIL_PRICING_TYPES;
+
+  // If the category itself has configured suggestedSizes, respect that strictly
+  if (categoryObj && Array.isArray(categoryObj.suggestedSizes)) {
+    const sizes = categoryObj.suggestedSizes;
+    if (sizes.length === 0) {
+      if (profile === 'grocery' || profile === 'bakery') {
+        return [PRICING_TYPE_FIXED, PRICING_TYPE_PERKG];
+      }
+      return [PRICING_TYPE_FIXED];
+    }
+    if (profile === 'pharmacy') {
+      const hasStrip = sizes.some((s) => /strip|box/i.test(s));
+      const hasSyrup = sizes.some((s) => /ml/i.test(s));
+      if (hasStrip && !hasSyrup) return [PRICING_TYPE_FIXED, PRICING_TYPE_PHARMA_STRIP];
+      if (hasSyrup && !hasStrip) return [PRICING_TYPE_FIXED, PRICING_TYPE_PHARMA_SYRUP];
+      return [PRICING_TYPE_FIXED, PRICING_TYPE_CUSTOM];
+    }
+  }
 
   switch (profile) {
     case 'footwear':
@@ -378,8 +413,19 @@ export function getPricingTypesForProfile(profile: CategoryProfile, categoryName
       return [PRICING_TYPE_FIXED, PRICING_TYPE_PERKG, PRICING_TYPE_PACKS, PRICING_TYPE_CUSTOM];
     case 'cosmetics':
       return [PRICING_TYPE_FIXED, PRICING_TYPE_SHADES, PRICING_TYPE_VOLUMES, PRICING_TYPE_CUSTOM];
-    case 'pharmacy':
-      return [PRICING_TYPE_FIXED, PRICING_TYPE_PHARMA_STRIP, PRICING_TYPE_PHARMA_SYRUP, PRICING_TYPE_CUSTOM];
+    case 'pharmacy': {
+      const n = (categoryName || '').toLowerCase();
+      if (/syrup|drop|suspension|liquid|tonic/i.test(n)) {
+        return [PRICING_TYPE_FIXED, PRICING_TYPE_PHARMA_SYRUP];
+      }
+      if (/tablet|capsule|pill|caplet/i.test(n)) {
+        return [PRICING_TYPE_FIXED, PRICING_TYPE_PHARMA_STRIP];
+      }
+      if (/inject|drip|iv|ointment|cream|gel|bandage|diaper|surgical/i.test(n)) {
+        return [PRICING_TYPE_FIXED];
+      }
+      return [PRICING_TYPE_FIXED, PRICING_TYPE_PHARMA_STRIP, PRICING_TYPE_PHARMA_SYRUP];
+    }
     case 'electronics':
     case 'cctv':
       return [PRICING_TYPE_FIXED, PRICING_TYPE_STORAGE, PRICING_TYPE_CUSTOM];
@@ -422,25 +468,41 @@ export const PRICING_TYPES = PRICING_TYPES_FASTFOOD;
 
 
 
+const optionalNonNegativeNumber = z.preprocess(
+  (v) => (v === '' || v === null || v === undefined || (typeof v === 'number' && isNaN(v)) ? undefined : Number(v)),
+  z.number().min(0, 'Cannot be negative').optional()
+);
+
+const optionalMin1Number = z.preprocess(
+  (v) => (v === '' || v === null || v === undefined || (typeof v === 'number' && isNaN(v)) ? undefined : Number(v)),
+  z.number().min(1, 'Must be at least 1').optional()
+);
+
 const productSchema = z.object({
   name: z.string().min(2, 'Product name must be at least 2 characters'),
+  nameUrdu: z.string().optional(),
   module: z.enum(['fastfood', 'minimart']),
   category: z.string().min(1, 'Category is required'),
-  price: z.coerce.number().positive('Retail price must be greater than 0'),
-  costPrice: z.coerce.number().min(0, 'Cost price cannot be negative').optional(),
+  price: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined || (typeof v === 'number' && isNaN(v)) ? 1 : Number(v)),
+    z.number().positive('Retail price must be greater than 0').default(1)
+  ),
+  costPrice: optionalNonNegativeNumber,
   pricingType: z.string().default('fixed'),
   unit: z.string().default('PCS'),
   skuCode: z.string().optional(),
   rackLocation: z.string().optional(),
-  prepTime: z.coerce.number().min(0).optional(),
-  openingStock: z.coerce.number().min(0, 'Stock cannot be negative').nullable().optional(),
-  minThreshold: z.coerce.number().min(0).default(10),
+  prepTime: optionalNonNegativeNumber,
+  openingStock: optionalNonNegativeNumber,
+  // Low-stock alert limit: empty = store default, 0 = alert off, decimals allowed
+  minThreshold: optionalNonNegativeNumber,
   imageUrl: z.string().optional(),
   description: z.string().optional(),
   primaryUnit: z.string().optional(),
   secondaryUnit: z.string().optional(),
-  conversionRate: z.coerce.number().min(1).optional(),
-  secondaryPrice: z.coerce.number().min(0).optional(),
+  conversionRate: optionalMin1Number,
+  secondaryPrice: optionalNonNegativeNumber,
+  genericName: z.string().optional(),
   trackBatchExpiry: z.boolean().optional().default(false),
   batchNumber: z.string().optional(),
   mfgDate: z.string().optional(),
@@ -473,9 +535,14 @@ import { useAddProductStyles, useStyles } from './addProduct.styles';
 export function AddProductView(): React.JSX.Element {
   const styles = useAddProductStyles();
   const navigate = useNavigate();
+  const { id: routeId } = useParams<{ id?: string }>();
   const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const editId = routeId || searchParams.get('edit') || searchParams.get('id') || null;
+  const isEditMode = Boolean(editId);
   const queryClient = useQueryClient();
   const { notifySuccess, notifyWarning, notifyError } = useAppToast();
+  const confirmModal = useConfirmDialog();
 
   const { can, businessProfiles = ['standard', 'food'], refreshModules } = useLicense();
   React.useEffect(() => {
@@ -483,17 +550,25 @@ export function AddProductView(): React.JSX.Element {
   }, [refreshModules]);
   const hasFastFood = can('fastfood');
   const hasOmnimart = can('omnimart');
+  const storeMod = React.useMemo(
+    () => resolveStoreModules(hasFastFood, hasOmnimart, businessProfiles),
+    [hasFastFood, hasOmnimart, businessProfiles],
+  );
 
   const rawUrlModule = searchParams.get('module');
   const normalizedUrlModule: ModuleKey | null =
     rawUrlModule === 'minimart' || rawUrlModule === 'omnimart'
       ? 'minimart'
       : rawUrlModule === 'fastfood'
-      ? 'fastfood'
-      : null;
+        ? 'fastfood'
+        : null;
 
   const defaultModule: ModuleKey =
-    normalizedUrlModule || (hasFastFood ? 'fastfood' : 'minimart');
+    normalizedUrlModule &&
+      ((normalizedUrlModule === 'fastfood' && storeMod.allowFastFood) ||
+        (normalizedUrlModule === 'minimart' && storeMod.allowMinimart))
+      ? normalizedUrlModule
+      : storeMod.defaultModule;
 
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [isCategoryDialogOpen, setIsCategoryDialogOpen] = useState(false);
@@ -511,28 +586,40 @@ export function AddProductView(): React.JSX.Element {
     staleTime: 60000,
   });
 
+  const { data: editingProductData } = useQuery<Product | null>({
+    queryKey: ['product', editId],
+    queryFn: async () => {
+      if (!editId) return null;
+      const list = await posApi.fetchProducts();
+      return list.find((p) => p.id === editId) || null;
+    },
+    enabled: isEditMode,
+  });
+
   const generateRandomSku = () => String(Math.floor(10000000 + Math.random() * 90000000));
 
   const productForm = useForm<ProductFormData>({
     resolver: zodResolver(productSchema) as any,
     defaultValues: {
       name: '',
+      nameUrdu: '',
       module: defaultModule,
       category: searchParams.get('category') || 'General',
-      price: undefined,
+      price: 1,
       costPrice: undefined,
       pricingType: 'fixed',
       unit: defaultModule === 'minimart' ? 'PCS' : 'PCS',
       skuCode: generateRandomSku(),
       rackLocation: '',
       openingStock: defaultModule === 'fastfood' ? undefined : 0,
-      minThreshold: 10,
+      minThreshold: undefined,
       imageUrl: '',
       description: '',
       primaryUnit: '',
       secondaryUnit: '',
       conversionRate: undefined,
       secondaryPrice: undefined,
+      genericName: '',
       trackBatchExpiry: false,
       batchNumber: '',
       mfgDate: '',
@@ -552,6 +639,8 @@ export function AddProductView(): React.JSX.Element {
 
   const [pricingType, setPricingType] = useState<string>('fixed');
   const [variants, setVariants] = useState<ProductVariant[]>([]);
+  // Pack levels above the base unit (Strip, Box, Carton…), smallest first
+  const [packRows, setPackRows] = useState<PackRow[]>([]);
   const [hasVariants, setHasVariants] = useState(false);
 
   // Dedicated size pricing states for Fast Food reference designs
@@ -702,15 +791,56 @@ export function AddProductView(): React.JSX.Element {
   );
 
   const watchedModule = productForm.watch('module');
+
+  // USB / keyboard-wedge scanner: scanning the product's own barcode fills Barcode / SKU
+  const barcodeInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [scanArmed, setScanArmed] = useState(false);
+  const handleBarcodeScanned = (code: string) => {
+    productForm.setValue('skuCode', code, { shouldDirty: true });
+    setScanArmed(false);
+    const clash = allProducts.find(
+      (p) => p.id !== editId && (p.barcode === code || p.skuCode === code)
+    );
+    if (clash) {
+      notifyWarning(`Barcode ${code} is already used by "${clash.name}". Scan a different code or change that item first.`);
+    } else {
+      notifySuccess(`Barcode ${code} scanned`);
+    }
+  };
+  useBarcodeScanner({
+    enabled: watchedModule !== 'fastfood',
+    fieldRef: barcodeInputRef,
+    onScan: handleBarcodeScanned,
+  });
+  const armBarcodeScan = () => {
+    const input = barcodeInputRef.current;
+    if (!input) return;
+    setScanArmed(true);
+    input.focus();
+    input.select();
+  };
+
+  React.useEffect(() => {
+    const allowed =
+      (watchedModule === 'fastfood' && storeMod.allowFastFood) ||
+      (watchedModule === 'minimart' && storeMod.allowMinimart);
+    if (!allowed) {
+      productForm.setValue('module', storeMod.defaultModule);
+      setActiveDepartmentTab(storeMod.defaultModule);
+    }
+  }, [watchedModule, storeMod.allowFastFood, storeMod.allowMinimart, storeMod.defaultModule, productForm]);
   const watchedCategory = productForm.watch('category');
   const watchedName = productForm.watch('name');
   const watchedPrice = productForm.watch('price');
   const watchedStock = productForm.watch('openingStock');
   const watchedUnit = productForm.watch('unit');
 
-  const activeCategoryObj = categories.find((c) => c.name === watchedCategory);
+  const activeCategoryObj =
+    categories.find((c) => (c.module === watchedModule || !c.module) && c.name === watchedCategory) ||
+    categories.find((c) => c.name === watchedCategory);
   const detectedProfile = detectCategoryProfile(watchedCategory || '', activeCategoryObj?.profile);
   const profileConfig = CATEGORY_PROFILES[detectedProfile];
+  const isPharmacy = (businessProfiles.includes('pharmacy') || detectedProfile === 'pharmacy') && watchedModule !== 'fastfood';
 
   const activeRetailProfileKey = React.useMemo<CategoryProfile>(() => {
     const specific = businessProfiles.find((p) => p !== 'standard' && p !== 'food');
@@ -723,6 +853,9 @@ export function AddProductView(): React.JSX.Element {
     }
     return 'standard';
   }, [businessProfiles, detectedProfile, searchParams]);
+
+  // Pack-size examples (Carton ➔ Box ➔ PCS, or Strip ➔ Tablet for a pharmacy) for the store's business type
+  const packExamples = React.useMemo(() => getPackExamples(activeRetailProfileKey), [activeRetailProfileKey]);
 
   const initialUrlCat = searchParams.get('category');
   const initialProf = initialUrlCat ? detectCategoryProfile(initialUrlCat) : null;
@@ -832,10 +965,13 @@ export function AddProductView(): React.JSX.Element {
     return availableItemTypes.find((t) => t.id === selectedItemTypeId) || null;
   }, [availableItemTypes, selectedItemTypeId]);
 
-  // Strictly filter unit options to ONLY the units that belong to the active item type or category profile
+  // Strictly filter unit options to ONLY the units configured on the selected Category (or profile defaults)
   const categoryUnitOptions = React.useMemo(() => {
-    let suggested = activeItemType?.suggestedUnits || profileConfig?.suggestedUnits || ['PCS'];
-    if (!activeItemType && detectedProfile === 'hardware') {
+    let suggested =
+      activeCategoryObj?.suggestedUnits && activeCategoryObj.suggestedUnits.length > 0
+        ? activeCategoryObj.suggestedUnits
+        : activeItemType?.suggestedUnits || profileConfig?.suggestedUnits || ['PCS'];
+    if (!activeCategoryObj?.suggestedUnits?.length && !activeItemType && detectedProfile === 'hardware') {
       if (isSanitaryCategory(watchedCategory || '')) {
         suggested = ['PCS', 'SET', 'FEET', 'LENGTH', 'RFT', 'INCH', 'ROLL', 'TUBE', 'PACK', 'DOZEN', 'PAIR', 'METER'];
       } else if (/paint|distemper|color|coating|thinner|varnish/i.test(watchedCategory || '')) {
@@ -845,12 +981,16 @@ export function AddProductView(): React.JSX.Element {
     const matched: { value: string; label: string }[] = [];
     suggested.forEach((su) => {
       const found = UNIT_OPTIONS.find((opt) => opt.value.toUpperCase() === su.toUpperCase());
-      if (found && !matched.some((m) => m.value.toUpperCase() === found.value.toUpperCase())) {
-        matched.push(found);
+      if (found) {
+        if (!matched.some((m) => m.value.toUpperCase() === found.value.toUpperCase())) {
+          matched.push(found);
+        }
+      } else if (!matched.some((m) => m.value.toUpperCase() === su.toUpperCase())) {
+        matched.push({ value: su.toUpperCase(), label: su.toUpperCase() });
       }
     });
     return matched.length > 0 ? matched : [{ value: 'PCS', label: 'Piece (PCS)' }];
-  }, [profileConfig, detectedProfile, watchedCategory, activeItemType]);
+  }, [activeCategoryObj, profileConfig, detectedProfile, watchedCategory, activeItemType]);
 
   // When category or item type changes, auto-align the unit to the primary unit if current unit is invalid
   useEffect(() => {
@@ -864,6 +1004,21 @@ export function AddProductView(): React.JSX.Element {
       }
     }
   }, [categoryUnitOptions, productForm]);
+
+  // Auto-reset pricingType if the newly selected category doesn't support the previous pricingType
+  useEffect(() => {
+    if (isEditMode) return;
+    const allowed =
+      watchedModule === 'fastfood'
+        ? PRICING_TYPES_FASTFOOD
+        : getPricingTypesForProfile(detectedProfile, watchedCategory, false, activeCategoryObj);
+    if (allowed.length > 0 && !allowed.some((pt) => pt.id === pricingType)) {
+      setPricingType(allowed[0].id);
+      productForm.setValue('pricingType', allowed[0].id);
+      setVariants([]);
+      setHasVariants(false);
+    }
+  }, [watchedCategory, watchedModule, detectedProfile, activeCategoryObj, isEditMode]);
 
   // Reset or align selected item type when category changes
   useEffect(() => {
@@ -1006,11 +1161,11 @@ export function AddProductView(): React.JSX.Element {
     const updated = exists
       ? selectedShoeSizes.filter((s) => s !== sizeLabel)
       : [...selectedShoeSizes, sizeLabel].sort((a, b) => {
-          const numA = parseFloat(a);
-          const numB = parseFloat(b);
-          if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
-          return a.localeCompare(b);
-        });
+        const numA = parseFloat(a);
+        const numB = parseFloat(b);
+        if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
+        return a.localeCompare(b);
+      });
     setSelectedShoeSizes(updated);
     rebuildVariantsFromShoeSelection(updated);
   };
@@ -1789,7 +1944,7 @@ export function AddProductView(): React.JSX.Element {
     const activeList =
       watchedModule === 'fastfood'
         ? PRICING_TYPES_FASTFOOD
-        : getPricingTypesForProfile(detectedProfile, watchedCategory, false);
+        : getPricingTypesForProfile(detectedProfile, watchedCategory, false, activeCategoryObj);
     const typeConfig = activeList.find((p) => p.id === typeId) || ALL_RETAIL_PRICING_TYPES.find((p) => p.id === typeId);
     if (!typeConfig) return;
 
@@ -1928,8 +2083,9 @@ export function AddProductView(): React.JSX.Element {
     }
   }, [watchedModule]);
 
-  // Synchronize URL parameters (module, category, returnUrl) dynamically
+  // Synchronize URL parameters (module, category, returnUrl) dynamically (only when creating new)
   useEffect(() => {
+    if (isEditMode) return;
     const rawModule = searchParams.get('module');
     const queryCat = searchParams.get('category');
 
@@ -1966,7 +2122,56 @@ export function AddProductView(): React.JSX.Element {
         applyCategoryProfileSettings(fallbackCat.name);
       }
     }
-  }, [searchParams, categories]);
+  }, [searchParams, categories, isEditMode]);
+
+  // Populate form with existing product details in Edit Mode
+  useEffect(() => {
+    if (!editingProductData) return;
+    const ep = editingProductData;
+    productForm.reset({
+      name: ep.name || '',
+      nameUrdu: (ep as any).nameUrdu || '',
+      module: ep.module || defaultModule,
+      category: ep.category || 'General',
+      price: ep.price,
+      costPrice: ep.costPrice,
+      pricingType: ep.pricingType || 'fixed',
+      unit: ep.unit || 'PCS',
+      skuCode: ep.skuCode || '',
+      rackLocation: ep.rackLocation || '',
+      prepTime: ep.prepTime,
+      openingStock: ep.openingStock,
+      minThreshold: ep.minThreshold,
+      imageUrl: ep.imageUrl || '',
+      description: ep.description || '',
+      primaryUnit: ep.primaryUnit || '',
+      secondaryUnit: ep.secondaryUnit || '',
+      conversionRate: ep.conversionRate,
+      secondaryPrice: ep.secondaryPrice,
+      genericName: ep.genericName || '',
+      trackBatchExpiry: ep.trackBatchExpiry ?? false,
+      batchNumber: ep.batchNumber || '',
+      mfgDate: ep.mfgDate || '',
+      expiryDate: ep.expiryDate || '',
+    });
+    setPackRows(packRowsFromProduct(ep));
+
+    if (ep.imageUrl || ep.imageBase64) {
+      setImagePreview(ep.imageBase64 || ep.imageUrl || null);
+    }
+    if (ep.module === 'fastfood' || ep.module === 'minimart') {
+      setActiveDepartmentTab(ep.module);
+    }
+    if (ep.pricingType) {
+      setPricingType(ep.pricingType);
+    }
+    if (ep.variants && ep.variants.length > 0) {
+      setVariants(ep.variants);
+    }
+    if (ep.category) {
+      applyCategoryProfileSettings(ep.category);
+    }
+  }, [editingProductData]);
 
   // Whenever article price changes, sync all shoe size variants to the same article price
   useEffect(() => {
@@ -2074,9 +2279,16 @@ export function AddProductView(): React.JSX.Element {
           : data.price;
       const combinedNotes = data.description?.trim() || undefined;
 
+      const costChanged =
+        isEditMode &&
+        editingProductData &&
+        Math.abs(Number(data.costPrice || 0) - Number(editingProductData.costPrice || 0)) > 0.005;
+
       const newProduct: Product = {
-        id: uid(data.module === 'fastfood' ? 'prod_ff_' : 'prod_mm_'),
+        ...(isEditMode && editingProductData ? editingProductData : {}),
+        id: isEditMode && editingProductData ? editingProductData.id : uid(data.module === 'fastfood' ? 'prod_ff_' : 'prod_mm_'),
         name: data.name.trim(),
+        nameUrdu: data.nameUrdu?.trim() || undefined,
         module: data.module,
         category: data.category,
         price: effectivePrice,
@@ -2085,24 +2297,28 @@ export function AddProductView(): React.JSX.Element {
         itemRole: data.module === 'fastfood' ? 'food_menu' : 'retail_product',
         isKitchenRouted: data.module === 'fastfood',
         unit: data.unit,
-        skuCode: data.skuCode || generateRandomSku(),
-        rackLocation: data.rackLocation,
+        skuCode: data.skuCode || (editingProductData?.skuCode) || generateRandomSku(),
+        barcode: data.skuCode || editingProductData?.barcode,
+        rackLocation: data.rackLocation?.trim() || undefined,
         prepTime: data.prepTime,
-        openingStock: data.openingStock !== undefined && data.openingStock !== null ? data.openingStock : (data.module === 'fastfood' ? undefined : 0),
-        minThreshold: data.minThreshold,
+        openingStock: isEditMode && editingProductData ? editingProductData.openingStock : (data.openingStock !== undefined && data.openingStock !== null ? data.openingStock : (data.module === 'fastfood' ? undefined : 0)),
+        // null clears the item's own limit so the store default applies
+        minThreshold: (data.minThreshold ?? null) as number | undefined,
         imageUrl: imagePreview || data.imageUrl || undefined,
+        imageBase64: imagePreview && imagePreview.startsWith('data:') ? imagePreview : (editingProductData?.imageBase64 || undefined),
         description: combinedNotes || undefined,
-        primaryUnit: data.primaryUnit?.trim() || undefined,
         secondaryUnit: data.secondaryUnit?.trim() || undefined,
-        conversionRate: data.conversionRate ? Number(data.conversionRate) : undefined,
+        // Pack levels; a single level stays in the wholesale-unit fields as before
+        ...packFieldsToSave(packRows),
         secondaryPrice: data.secondaryPrice !== undefined ? Number(data.secondaryPrice) : undefined,
-        trackBatchExpiry: !!data.trackBatchExpiry,
+        genericName: data.genericName?.trim() || undefined,
+        trackBatchExpiry: businessProfiles.includes('pharmacy') || detectedProfile === 'pharmacy',
         batchNumber: data.batchNumber?.trim() || undefined,
         mfgDate: data.mfgDate || undefined,
         expiryDate: data.expiryDate || undefined,
         hasVariants: variants.length > 0,
         variants: variants.length > 0 ? variants : undefined,
-        createdAt: new Date().toISOString(),
+        createdAt: isEditMode && editingProductData ? (editingProductData.createdAt || new Date().toISOString()) : new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
       if (variants.length > 0) {
@@ -2110,9 +2326,48 @@ export function AddProductView(): React.JSX.Element {
       }
       return await posApi.saveProduct(newProduct);
     },
-    onSuccess: () => {
+    onSuccess: (saved: any) => {
       queryClient.invalidateQueries({ queryKey: ['products'] });
-      const returnUrl = searchParams.get('returnUrl');
+      if (isEditMode) {
+        queryClient.invalidateQueries({ queryKey: ['product', editId] });
+        notifySuccess(`"${saved?.name || 'Product'}" updated successfully!`);
+        const returnUrl = searchParams.get('returnUrl') || (location.state as any)?.from;
+        if (returnUrl) {
+          navigate(returnUrl);
+        } else {
+          navigate(-1);
+        }
+        return;
+      }
+      if (addAnotherRef.current) {
+        addAnotherRef.current = false;
+        notifySuccess(`"${saved?.name || 'Item'}" saved. Enter the next item.`);
+        // Keep department, category, type and unit; clear the item's own details
+        const keep = productForm.getValues();
+        productForm.reset({
+          ...keep,
+          name: '',
+          price: 1,
+          costPrice: undefined,
+          skuCode: '',
+          openingStock: keep.module === 'fastfood' ? undefined : 0,
+          batchNumber: '',
+          mfgDate: '',
+          expiryDate: '',
+          primaryUnit: '',
+          secondaryUnit: '',
+          conversionRate: undefined,
+          secondaryPrice: undefined,
+          genericName: '',
+          imageUrl: '',
+          description: '',
+        });
+        setPackRows([]);
+        setImagePreview('');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      const returnUrl = searchParams.get('returnUrl') || (location.state as any)?.from;
       if (returnUrl) {
         navigate(returnUrl);
       } else {
@@ -2123,15 +2378,19 @@ export function AddProductView(): React.JSX.Element {
 
   const watchedCatModule = categoryForm.watch('module') || watchedModule;
   const watchedCatProfile = categoryForm.watch('profile') || (watchedCatModule === 'fastfood' ? 'food' : 'standard');
+  const watchedCatName = categoryForm.watch('name') || '';
   const addCatProfileConfig = CATEGORY_PROFILES[watchedCatProfile as CategoryProfile] || CATEGORY_PROFILES.standard;
+  const [addCatUnits, setAddCatUnits] = useState<string[]>(['PCS']);
+  const [addCatSizes, setAddCatSizes] = useState<string[]>([]);
 
-  const addCatModuleOptions = React.useMemo(() => {
-    const opts = [
-      ...(hasFastFood ? [{ value: 'fastfood', label: 'Food' }] : []),
-      ...(hasOmnimart ? [{ value: 'minimart', label: 'Mart' }] : []),
-    ];
-    return opts.length > 0 ? opts : [{ value: watchedModule || 'fastfood', label: watchedModule === 'minimart' ? 'Mart' : 'Food' }];
-  }, [hasFastFood, hasOmnimart, watchedModule]);
+  useEffect(() => {
+    if (!isCategoryDialogOpen) return;
+    const defaults = getDefaultCategoryUnitsAndSizes(watchedCatName, watchedCatProfile as CategoryProfile);
+    setAddCatUnits(defaults.units);
+    setAddCatSizes(defaults.sizes);
+  }, [isCategoryDialogOpen, watchedCatName, watchedCatProfile]);
+
+  const addCatModuleOptions = storeMod.moduleOptions;
 
   const addCatProfileOptions = React.useMemo(() => {
     return getFilteredProfileOptions(watchedCatModule, businessProfiles);
@@ -2166,14 +2425,13 @@ export function AddProductView(): React.JSX.Element {
   const createCategoryMutation = useMutation({
     mutationFn: async (data: CategoryFormData) => {
       const prof = data.profile || (data.module === 'fastfood' ? 'food' : 'standard');
-      const pConfig = CATEGORY_PROFILES[prof] || CATEGORY_PROFILES.standard;
       const newCat: Category = {
         id: uid('cat_'),
         module: data.module,
         name: data.name.trim(),
         profile: prof,
-        suggestedSizes: pConfig.suggestedSizes,
-        suggestedUnits: pConfig.suggestedUnits,
+        suggestedSizes: addCatSizes,
+        suggestedUnits: addCatUnits.length > 0 ? addCatUnits : ['PCS'],
       };
       return await posApi.saveCategory(newCat);
     },
@@ -2202,14 +2460,98 @@ export function AddProductView(): React.JSX.Element {
 
     const reader = new FileReader();
     reader.onloadend = () => {
-      const base64 = reader.result as string;
-      setImagePreview(base64);
-      productForm.setValue('imageUrl', base64);
+      const original = reader.result as string;
+      const img = new Image();
+      img.onload = () => {
+        const max = 800;
+        const scale = Math.min(1, max / Math.max(img.width, img.height));
+        // Small images are kept as they are
+        if (scale === 1 && file.size <= 300 * 1024) {
+          setImagePreview(original);
+          productForm.setValue('imageUrl', original);
+          return;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          setImagePreview(original);
+          productForm.setValue('imageUrl', original);
+          return;
+        }
+        ctx.fillStyle = '#ffffff'; // JPEG has no transparency
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const small = canvas.toDataURL('image/jpeg', 0.85);
+        setImagePreview(small);
+        productForm.setValue('imageUrl', small);
+      };
+      img.onerror = () => notifyWarning('That file could not be read as an image.');
+      img.src = original;
     };
     reader.readAsDataURL(file);
   };
 
-  const onSubmit = (data: ProductFormData) => {
+  // Keep the page open for the next item (pharmacies enter many in a row)
+  const addAnotherRef = React.useRef(false);
+
+  const onInvalid = (errors: any) => {
+    console.warn('Product form validation errors:', errors);
+    const errorKeys = Object.keys(errors);
+    if (errorKeys.length > 0) {
+      const firstErr = errors[errorKeys[0]]?.message || 'Please fill in all required fields.';
+      notifyError(firstErr);
+    }
+  };
+
+  const onSubmit = async (data: ProductFormData) => {
+    const isStocked = data.module !== 'fastfood';
+    const opening = Number(data.openingStock) || 0;
+    // Opening stock is valued at cost on the ledger for brand new items
+    if (!isEditMode && isStocked && opening > 0 && !(Number(data.costPrice) > 0)) {
+      notifyWarning('Enter the purchase cost for the opening stock: it is what the stock is worth.');
+      return;
+    }
+    // Every pack level needs a name and must hold more than one of the next smaller unit
+    const packProblem = validatePackRows(packRows, data.secondaryUnit?.trim() || data.unit || 'PCS');
+    if (packProblem) {
+      notifyWarning(packProblem);
+      return;
+    }
+    // Same name in the same department: usually a mistake
+    const same = allProducts.find(
+      (p) =>
+        (p.module || 'minimart') === data.module &&
+        p.name.trim().toLowerCase() === data.name.trim().toLowerCase() &&
+        p.id !== editId
+    );
+    if (same) {
+      const ok = await confirmModal({
+        title: 'An item with this name exists',
+        message: `"${same.name}" is already in ${same.category}${same.skuCode ? ` (SKU ${same.skuCode})` : ''}. Two items with one name split their stock and confuse search. Add a strength or pack size to the name if it is a different item.\n\nCreate it anyway?`,
+        confirmLabel: 'Create anyway',
+        intent: 'danger',
+      });
+      if (!ok) return;
+    }
+    const costChanged =
+      isEditMode &&
+      editingProductData &&
+      Math.abs(Number(data.costPrice || 0) - Number(editingProductData.costPrice || 0)) > 0.005;
+    if (costChanged) {
+      const ok = await confirmModal({
+        title: 'Change the average cost?',
+        message: `The average cost of "${data.name}" changes from PKR ${Number(editingProductData!.costPrice || 0).toLocaleString()} to PKR ${Number(data.costPrice || 0).toLocaleString()}. This changes the value of the stock on hand and future profit figures. Normally the cost comes from purchases (Stock In).`,
+        confirmLabel: 'Change cost',
+      });
+      if (!ok) return;
+    }
+    const warning = belowCostWarning(data.name, data.price, data.costPrice);
+    if (warning) {
+      const ok = await confirmModal({ title: 'Selling below cost', message: `${warning}\n\nSave anyway?`, confirmLabel: 'Save anyway', intent: 'danger' });
+      if (!ok) return;
+    }
     saveProductMutation.mutate(data);
   };
 
@@ -2225,17 +2567,26 @@ export function AddProductView(): React.JSX.Element {
           <Button
             appearance="subtle"
             icon={<ArrowLeft20Regular />}
-            onClick={() => navigate(-1)}
+            onClick={() => {
+              const returnUrl = searchParams.get('returnUrl') || (location.state as any)?.from;
+              if (returnUrl) {
+                navigate(returnUrl);
+              } else {
+                navigate(-1);
+              }
+            }}
             className={styles.headerBackBtn}
           >
             Back
           </Button>
           <div>
             <Subtitle1 as="h1" className={styles.headerTitle}>
-              Add New Product to Catalog
+              {isEditMode ? `Edit Product: ${editingProductData?.name || ''}` : 'Add New Product to Catalog'}
             </Subtitle1>
             <Caption1 className={styles.headerSubtitle}>
-              Create a new item for Fast Food menu or Omnimart supermarket inventory
+              {isEditMode
+                ? 'Update product pricing, inventory thresholds, dual units, and formula'
+                : 'Create a new item for Fast Food menu or Omnimart supermarket inventory'}
             </Caption1>
           </div>
         </div>
@@ -2243,25 +2594,50 @@ export function AddProductView(): React.JSX.Element {
         <div className={styles.headerActions}>
           <Button
             appearance="subtle"
-            onClick={() => navigate(-1)}
+            onClick={() => {
+              const returnUrl = searchParams.get('returnUrl') || (location.state as any)?.from;
+              if (returnUrl) {
+                navigate(returnUrl);
+              } else {
+                navigate(-1);
+              }
+            }}
             className={styles.btnCancel}
           >
             Cancel
           </Button>
+          {!isEditMode && (
+            <Button
+              appearance="secondary"
+              disabled={saveProductMutation.isPending}
+              onClick={() => {
+                addAnotherRef.current = true;
+                void productForm.handleSubmit(onSubmit, (err) => {
+                  addAnotherRef.current = false;
+                  onInvalid(err);
+                })();
+              }}
+            >
+              Save &amp; add another
+            </Button>
+          )}
           <Button
             appearance="primary"
             icon={<Save20Regular />}
             disabled={saveProductMutation.isPending}
-            onClick={productForm.handleSubmit(onSubmit)}
+            onClick={() => {
+              addAnotherRef.current = false;
+              void productForm.handleSubmit(onSubmit, onInvalid)();
+            }}
             className={styles.btnPrimarySave}
           >
-            {saveProductMutation.isPending ? 'Saving...' : 'Save Product'}
+            {saveProductMutation.isPending ? 'Saving...' : isEditMode ? 'Update Product' : 'Save Product'}
           </Button>
         </div>
       </div>
 
       {/* ── Main Form Layout ──────────────────────────────────── */}
-      <form onSubmit={productForm.handleSubmit(onSubmit)} className={styles.apStyle_1}>
+      <form onSubmit={productForm.handleSubmit(onSubmit, onInvalid)} className={styles.apStyle_1}>
         {/* ── Visual Department Selection Cards (Super Easy for Any User) ── */}
         <div className={styles.apRemCard1}>
           <div className={styles.apStyle_3}>
@@ -2279,13 +2655,13 @@ export function AddProductView(): React.JSX.Element {
               >
                 {activeDepartmentTab === 'fastfood'
                   ? '● Active: Fast Food & Kitchen Menu'
-                  : '● Active: Retail Mini Mart'}
+                  : `● Active: ${storeMod.minimartLabel === 'Mart' ? 'Retail Mini Mart' : storeMod.minimartLabel}`}
               </span>
             </div>
           </div>
 
           {/* Department Selection Cards (Shown only when multiple modules exist) */}
-          {hasFastFood && hasOmnimart ? (
+          {storeMod.hasMultipleModules ? (
             <div className={styles.apStyle_8}>
               {/* Fast Food Card */}
               <button
@@ -2368,7 +2744,7 @@ export function AddProductView(): React.JSX.Element {
             <div
               className={styles.apRemCard2}
             >
-              {hasFastFood ? (
+              {storeMod.allowFastFood ? (
                 <>
                   <div
                     className={styles.apRemIconRed36}
@@ -2393,7 +2769,7 @@ export function AddProductView(): React.JSX.Element {
                   </div>
                   <div>
                     <span className={styles.apStyle_24}>
-                      Retail Mini Mart Catalog
+                      {storeMod.minimartLabel === 'Mart' ? 'Retail Mini Mart Catalog' : `${storeMod.minimartLabel} Catalog`}
                     </span>
                     <span className={styles.apStyle_16}>
                       Supermarket, Footwear, Garments, Sanitary & Retail Inventory
@@ -2437,10 +2813,11 @@ export function AddProductView(): React.JSX.Element {
                     role="button"
                     tabIndex={0}
                     onClick={() => {
+                      const available = getFilteredProfileOptions(watchedModule, businessProfiles);
                       categoryForm.reset({
                         name: '',
                         module: watchedModule,
-                        profile: watchedModule === 'fastfood' ? 'food' : 'standard',
+                        profile: available[0]?.value || (watchedModule === 'fastfood' ? 'food' : 'standard'),
                       });
                       setIsCategoryDialogOpen(true);
                     }}
@@ -2454,6 +2831,10 @@ export function AddProductView(): React.JSX.Element {
                   name="category"
                   render={({ field }) => {
                     const displayList = filteredCategories.length > 0 ? filteredCategories : categories;
+                    const catOptions = displayList.map((c) => ({ value: c.name, label: c.name }));
+                    if (field.value && !catOptions.some((o) => o.value.toLowerCase() === field.value.toLowerCase())) {
+                      catOptions.unshift({ value: field.value, label: field.value });
+                    }
 
                     return (
                       <CustomSelect
@@ -2461,7 +2842,7 @@ export function AddProductView(): React.JSX.Element {
                         required
                         placeholder="Select Category"
                         value={field.value}
-                        options={displayList.map((c) => ({ value: c.name, label: c.name }))}
+                        options={catOptions}
                         onChange={(val) => {
                           field.onChange(val);
                           applyCategoryProfileSettings(val);
@@ -2474,95 +2855,74 @@ export function AddProductView(): React.JSX.Element {
               </div>
             </div>
 
-            {/* ── Sub-Category / Specific Item Type Chips ── */}
-            {availableItemTypes.length > 0 && (
-              <div
-                className={styles.apAccentWrapCard} ref={(el) => { if (el && selectedItemTypeId) el.style.borderColor = `${profileConfig.accentColor || '#0284C7'}60`; }}
-              >
-                <div className={styles.apStyle_27}>
-                  <div className={styles.apStyle_28}>
-                    <span className={styles.apStyle_29}>
-                      Specific Item Type / Sub-Category:
-                    </span>
-                    <span className={styles.apStyle_30}>
-                      (Item select karein taake unit aur pricing type is item k hisaab se set ho)
-                    </span>
-                  </div>
-                  {selectedItemTypeId && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedItemTypeId('');
-                        productForm.setValue('unit', profileConfig.suggestedUnits[0] || 'PCS');
-                      }}
-                      className={styles.apStyle_31}
-                    >
-                      Clear Filter
-                    </button>
-                  )}
-                </div>
-                <div className={styles.apStyle_32}>
-                  {availableItemTypes.map((itemType) => {
-                    const isSelected = selectedItemTypeId === itemType.id;
-                    const accent = profileConfig.accentColor || '#0284C7';
-                    const renderItemTypeIcon = (iconName?: string) => {
-                      const iconStyle = { width: '14px', height: '14px', flexShrink: 0, color: isSelected ? accent : 'inherit' };
-                      switch (iconName) {
-                        case 'Droplets': return <Droplets style={iconStyle} />;
-                        case 'Ruler': return <Ruler style={iconStyle} />;
-                        case 'Wrench': return <Wrench style={iconStyle} />;
-                        case 'Palette': return <Palette style={iconStyle} />;
-                        case 'Shirt': return <Shirt style={iconStyle} />;
-                        case 'Zap': return <Zap style={iconStyle} />;
-                        case 'HeartPulse': return <HeartPulse style={iconStyle} />;
-                        case 'Scale': return <Scale style={iconStyle} />;
-                        case 'Cake': return <Cake style={iconStyle} />;
-                        case 'Sparkles': return <Sparkles style={iconStyle} />;
-                        case 'Footprints': return <Footprints style={iconStyle} />;
-                        case 'Smartphone': return <Smartphone style={iconStyle} />;
-                        case 'Package':
-                        default:
-                          return <Package style={iconStyle} />;
-                      }
-                    };
-                    return (
-                      <button
-                        key={itemType.id}
-                        type="button"
-                        onClick={() => handleSelectItemType(itemType)}
-                        className={mergeClasses(styles.apAccentPillBase, isSelected ? undefined : styles.apAccentPillInactive)} ref={(el) => { if (el && isSelected) { el.style.borderColor = accent; el.style.backgroundColor = `${accent}22`; el.style.color = accent; el.style.boxShadow = `0 2px 8px ${accent}35`; } }}
-                      >
-                        {isSelected ? (
-                          <Checkmark16Filled className={styles.icon14} ref={(el) => { if (el) (el as unknown as HTMLElement).style.color = accent; }} />
-                        ) : (
-                          renderItemTypeIcon(itemType.iconName)
-                        )}
-                        <span ref={(el) => { if (el && isSelected) el.style.color = accent; }}>{itemType.name}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Product Name */}
-            <div>
+            {/* Product Name with Autocomplete in Add Mode */}
+            <div style={{ position: 'relative' }}>
               <Controller
                 control={productForm.control}
                 name="name"
+                render={({ field }) =>
+                  isEditMode ? (
+                    <CustomInput
+                      label="Product Name"
+                      required
+                      placeholder="Enter product name..."
+                      value={field.value || ''}
+                      onChange={field.onChange}
+                      error={productForm.formState.errors.name?.message}
+                    />
+                  ) : (
+                    <ProductAutocomplete
+                      label="Product Name"
+                      required
+                      placeholder="Enter product name..."
+                      value={field.value || ''}
+                      products={allProducts}
+                      onChange={(val) => {
+                        field.onChange(val);
+                      }}
+                      onSelectProduct={(p) => {
+                        // Only fill Name, Category, Salt, Unit - do NOT change price, cost, stock, or barcode
+                        productForm.setValue('name', p.name);
+                        productForm.setValue('category', p.category);
+                        if (p.genericName) productForm.setValue('genericName', p.genericName);
+                        if (p.unit) productForm.setValue('unit', p.unit);
+                      }}
+                      error={productForm.formState.errors.name?.message}
+                    />
+                  )
+                }
+              />
+            </div>
+
+            {/* Generic / Formula / Salt Name (ONLY for Pharmacy businesses & medicine products) */}
+            {isPharmacy && (
+              <div>
+                <Controller
+                  control={productForm.control}
+                  name="genericName"
+                  render={({ field }) => (
+                    <CustomInput
+                      label="Generic / Salt Name (Formula)"
+                      placeholder="Enter generic or salt formula (optional)"
+                      value={field.value || ''}
+                      onChange={field.onChange}
+                    />
+                  )}
+                />
+              </div>
+            )}
+
+            {/* Urdu Name (Optional) */}
+            <div>
+              <Controller
+                control={productForm.control}
+                name="nameUrdu"
                 render={({ field }) => (
                   <CustomInput
-                    label="Product Name"
-                    required
-                    placeholder={
-                      activeItemType?.placeholderName ||
-                      (watchedModule === 'fastfood'
-                        ? 'e.g. Crispy Zinger Burger / Tikka Pizza'
-                        : 'e.g. White Cotton Kurta / Leather Shoes / Whitening Cream / RC Toy Car')
-                    }
+                    label="Urdu Name / نام اردو میں (اختیاری)"
+                    placeholder="اردو نام درج کریں (اختیاری)"
                     value={field.value || ''}
                     onChange={field.onChange}
-                    error={productForm.formState.errors.name?.message}
                   />
                 )}
               />
@@ -2576,7 +2936,7 @@ export function AddProductView(): React.JSX.Element {
                 render={({ field }) => (
                   <CustomInput
                     label="Description (Optional)"
-                    placeholder="e.g. Pure wash-and-wear gents stitched kurta / Handmade leather shoes"
+                    placeholder="Enter item details, pack info, or notes (optional)"
                     value={field.value || ''}
                     onChange={field.onChange}
                   />
@@ -2600,7 +2960,7 @@ export function AddProductView(): React.JSX.Element {
               <div className={styles.pricingTypeRow}>
                 {(watchedModule === 'fastfood'
                   ? PRICING_TYPES_FASTFOOD
-                  : getPricingTypesForProfile(detectedProfile, watchedCategory, false)
+                  : getPricingTypesForProfile(detectedProfile, watchedCategory, false, activeCategoryObj)
                 ).map((pt) => {
                   const Icon = pt.icon;
                   const isSelected = pricingType === pt.id;
@@ -2627,9 +2987,9 @@ export function AddProductView(): React.JSX.Element {
                 {pricingType === 'retail_shoes'
                   ? `Select available sizes for this ${watchedCategory || 'footwear'} article (${getShoePresetForCategory(watchedCategory || '').name}). All sizes share the same article price.`
                   : (watchedModule === 'fastfood'
-                      ? PRICING_TYPES_FASTFOOD
-                      : ALL_RETAIL_PRICING_TYPES
-                    ).find((p) => p.id === pricingType)?.desc}
+                    ? PRICING_TYPES_FASTFOOD
+                    : ALL_RETAIL_PRICING_TYPES
+                  ).find((p) => p.id === pricingType)?.desc}
               </div>
 
               {/* ── 1. Dedicated S / M / L / XL Pizza Size Pricing (Fast Food) ── */}
@@ -4056,7 +4416,7 @@ export function AddProductView(): React.JSX.Element {
                           label={pricingType === 'perkg' || pricingType === 'amountse' ? 'Rate per 1 KG (PKR)' : 'Selling Price (PKR)'}
                           required
                           type="number"
-                          placeholder={pricingType === 'perkg' || pricingType === 'amountse' ? 'e.g. 600' : 'e.g. 550'}
+                          placeholder="0"
                           value={field.value !== undefined ? String(field.value) : ''}
                           onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
                           error={productForm.formState.errors.price?.message}
@@ -4073,13 +4433,22 @@ export function AddProductView(): React.JSX.Element {
                         <CustomInput
                           label={pricingType === 'perkg' || pricingType === 'amountse' ? 'Cost Price per KG (PKR)' : 'Cost Price (PKR - Optional)'}
                           type="number"
-                          placeholder={pricingType === 'perkg' || pricingType === 'amountse' ? 'e.g. 450' : 'e.g. 380'}
+                          placeholder="0"
                           value={field.value !== undefined ? String(field.value) : ''}
                           onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
                           error={productForm.formState.errors.costPrice?.message}
                         />
                       )}
                     />
+                    {(() => {
+                      const m = marginPercent(productForm.watch('price'), productForm.watch('costPrice'));
+                      if (m === null) return null;
+                      return (
+                        <span style={{ display: 'block', marginTop: 4, fontSize: 12, color: m <= 0 ? tokens.colorPaletteRedForeground1 : tokens.colorNeutralForeground3 }}>
+                          {m <= 0 ? 'Sale price is at or below cost' : `Margin ${m}%`}
+                        </span>
+                      );
+                    })()}
                   </div>
 
                   {watchedModule !== 'fastfood' && (
@@ -4091,9 +4460,9 @@ export function AddProductView(): React.JSX.Element {
                           <div>
                             <CustomInput
                               label={
-                                pricingType === 'perkg' || pricingType === 'amountse'
-                                  ? 'Stock Weight (KG / Grams - Read-only)'
-                                  : 'Stock Quantity (Read-only)'
+                                isEditMode
+                                  ? (pricingType === 'perkg' || pricingType === 'amountse' ? 'Current Stock Weight (KG / Grams - Read-only)' : 'Current Stock Quantity (Read-only)')
+                                  : (pricingType === 'perkg' || pricingType === 'amountse' ? 'Stock Weight (KG / Grams - Read-only)' : 'Stock Quantity (Read-only)')
                               }
                               type="number"
                               readOnly
@@ -4105,13 +4474,10 @@ export function AddProductView(): React.JSX.Element {
                             <div className={styles.apStyle_100}>
                               <span className={styles.apStyle_101}>
                                 <Package className={styles.apStyle_102} />
-                                Initial stock: <strong>0</strong> (Add via Stock In)
+                                {isEditMode
+                                  ? <>Current inventory stock: <strong>{editingProductData?.openingStock ?? 0}</strong> (Adjust via Stock In / Inventory)</>
+                                  : <>Initial stock: <strong>0</strong> (Add via Stock In)</>}
                               </span>
-                              {watchedCategory && (
-                                <span className={styles.apStyle_103}>
-                                  Category &quot;{watchedCategory}&quot;: {categoryStockInfo.totalStock} in stock ({categoryStockInfo.count} items)
-                                </span>
-                              )}
                             </div>
                           </div>
                         )}
@@ -4162,7 +4528,7 @@ export function AddProductView(): React.JSX.Element {
                       render={({ field }) => (
                         <div>
                           <CustomInput
-                            label="Total Opening Stock (Read-only)"
+                            label={isEditMode ? 'Current Total Stock (Read-only)' : 'Total Opening Stock (Read-only)'}
                             type="number"
                             readOnly
                             disabled
@@ -4173,13 +4539,10 @@ export function AddProductView(): React.JSX.Element {
                           <div className={styles.apStyle_100}>
                             <span className={styles.apStyle_101}>
                               <Package className={styles.apStyle_102} />
-                              Initial stock: <strong>0</strong> (Add via Stock In)
+                              {isEditMode
+                                ? <>Current inventory stock: <strong>{editingProductData?.openingStock ?? 0}</strong> (Adjust via Stock In / Inventory)</>
+                                : <>Initial stock: <strong>0</strong> (Add via Stock In)</>}
                             </span>
-                            {watchedCategory && (
-                              <span className={styles.apStyle_103}>
-                                Category &quot;{watchedCategory}&quot;: {categoryStockInfo.totalStock} in stock ({categoryStockInfo.count} items)
-                              </span>
-                            )}
                           </div>
                         </div>
                       )}
@@ -4188,6 +4551,31 @@ export function AddProductView(): React.JSX.Element {
                 )}
               </div>
             )}
+
+            {/* Low-stock alert limit */}
+            <div className={styles.twoColGrid}>
+              <div>
+                <Controller
+                  control={productForm.control}
+                  name="minThreshold"
+                  render={({ field }) => (
+                    <CustomInput
+                      label="Low Stock Alert At (Optional)"
+                      type="number"
+                      step="any"
+                      min={0}
+                      placeholder={`Store default (${getLowStockDefault()})`}
+                      value={field.value !== undefined && field.value !== null ? String(field.value) : ''}
+                      onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
+                      error={productForm.formState.errors.minThreshold?.message as string | undefined}
+                    />
+                  )}
+                />
+                <span className={styles.apStyle_101} style={{ display: 'block', marginTop: 4 }}>
+                  Warn when stock falls to this level. Empty = store default, 0 = no alert for this item.
+                </span>
+              </div>
+            </div>
 
             {/* Unit & Barcode / SKU / Kitchen Prep Time */}
             <div className={watchedModule === 'fastfood' ? styles.twoColGrid : styles.threeColGrid}>
@@ -4226,23 +4614,50 @@ export function AddProductView(): React.JSX.Element {
                     control={productForm.control}
                     name="skuCode"
                     render={({ field }) => (
-                      <CustomInput
-                        label="Barcode / SKU"
-                        placeholder="Scan barcode or click Auto"
-                        value={field.value || ''}
-                        onChange={field.onChange}
-                        rightElement={
-                          <button
-                            type="button"
-                            onClick={() => productForm.setValue('skuCode', generateRandomSku())}
-                            title="Generate automatic random barcode"
-                            className={mergeClasses(styles.linkBtn, styles.apStyle_107)}
-                          >
-                            <Flash20Regular className={styles.apStyle_108} />
-                            <span>Auto Barcode</span>
-                          </button>
-                        }
-                      />
+                      <>
+                        <CustomInput
+                          ref={(el) => {
+                            field.ref(el);
+                            barcodeInputRef.current = el;
+                          }}
+                          label="Barcode / SKU"
+                          placeholder={scanArmed ? 'Scan now…' : 'Scan barcode or click Auto'}
+                          value={field.value || ''}
+                          onChange={field.onChange}
+                          onBlur={() => {
+                            setScanArmed(false);
+                            field.onBlur();
+                          }}
+                          rightElement={
+                            <span className={styles.apStyle_107}>
+                              <button
+                                type="button"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={armBarcodeScan}
+                                title="Scan the product's own barcode with the scanner"
+                                className={mergeClasses(styles.linkBtn, styles.apStyle_107)}
+                              >
+                                <BarcodeScanner20Regular className={styles.apStyle_108} />
+                                <span>Scan</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => productForm.setValue('skuCode', generateRandomSku())}
+                                title="Generate automatic random barcode"
+                                className={mergeClasses(styles.linkBtn, styles.apStyle_107)}
+                              >
+                                <Flash20Regular className={styles.apStyle_108} />
+                                <span>Auto Barcode</span>
+                              </button>
+                            </span>
+                          }
+                        />
+                        <Caption1 style={{ color: scanArmed ? tokens.colorBrandForeground1 : tokens.colorNeutralForeground3, display: 'block', marginTop: 4 }}>
+                          {scanArmed
+                            ? 'Scan now… point the scanner at the product barcode.'
+                            : 'Has its own barcode? Just scan it on this page.'}
+                        </Caption1>
+                      </>
                     )}
                   />
                 )}
@@ -4270,13 +4685,15 @@ export function AddProductView(): React.JSX.Element {
             {(() => {
               const unitsToDisplay = (pricingType === 'perkg' || pricingType === 'amountse')
                 ? ['KG', 'Gram', 'Liter', 'ML', 'PACK']
-                : activeItemType
-                  ? activeItemType.suggestedUnits
-                  : (detectedProfile === 'hardware' && isSanitaryCategory(watchedCategory || ''))
-                    ? ['PCS', 'SET', 'FEET', 'LENGTH', 'RFT', 'INCH', 'ROLL', 'TUBE', 'PACK', 'DOZEN', 'PAIR', 'METER']
-                    : (detectedProfile === 'hardware' && /paint|distemper|color|coating/i.test(watchedCategory || ''))
-                      ? ['GALLON', 'QUARTER', 'BALTI', 'LITER', 'KG', 'PCS']
-                      : profileConfig.suggestedUnits;
+                : activeCategoryObj?.suggestedUnits && activeCategoryObj.suggestedUnits.length > 0
+                  ? activeCategoryObj.suggestedUnits
+                  : activeItemType
+                    ? activeItemType.suggestedUnits
+                    : (detectedProfile === 'hardware' && isSanitaryCategory(watchedCategory || ''))
+                      ? ['PCS', 'SET', 'FEET', 'LENGTH', 'RFT', 'INCH', 'ROLL', 'TUBE', 'PACK', 'DOZEN', 'PAIR', 'METER']
+                      : (detectedProfile === 'hardware' && /paint|distemper|color|coating/i.test(watchedCategory || ''))
+                        ? ['GALLON', 'QUARTER', 'BALTI', 'LITER', 'KG', 'PCS']
+                        : profileConfig.suggestedUnits;
 
               if (unitsToDisplay.length === 0) return null;
 
@@ -4293,7 +4710,16 @@ export function AddProductView(): React.JSX.Element {
                           key={u}
                           type="button"
                           onClick={() => productForm.setValue('unit', u)}
-                          className={mergeClasses(styles.presetChip, styles.apAccentBoxBase, isSelected ? undefined : styles.apAccentBoxInactive)} ref={(el) => { if (el && isSelected) { el.style.borderColor = profileConfig.accentColor; el.style.backgroundColor = `${profileConfig.accentColor}25`; el.style.color = profileConfig.accentColor; } }}
+                          className={mergeClasses(styles.presetChip, styles.apAccentBoxBase, isSelected ? undefined : styles.apAccentBoxInactive)}
+                          style={
+                            isSelected
+                              ? {
+                                  borderColor: profileConfig.accentColor,
+                                  backgroundColor: `${profileConfig.accentColor}25`,
+                                  color: profileConfig.accentColor,
+                                }
+                              : undefined
+                          }
                         >
                           {u}
                         </button>
@@ -4307,12 +4733,22 @@ export function AddProductView(): React.JSX.Element {
             {/* ── Custom Product Variants & Size Matrix Section (Only when Custom Variants is selected) ── */}
             {pricingType === 'custom' && (
               <div
-                className={mergeClasses(styles.variantSectionBox, styles.apAccentWrapCard)} ref={(el) => { if (el && (hasVariants || profileConfig.suggestedSizes.length > 0)) { el.style.borderColor = `${profileConfig.accentColor}44`; el.style.backgroundColor = `${profileConfig.accentColor}08`; } }}
+                className={mergeClasses(styles.variantSectionBox, styles.apAccentWrapCard)}
+                style={
+                  hasVariants || profileConfig.suggestedSizes.length > 0
+                    ? { borderColor: `${profileConfig.accentColor}44`, backgroundColor: `${profileConfig.accentColor}08` }
+                    : undefined
+                }
               >
                 <div className={styles.variantHeaderRow}>
                   <div className={styles.variantHeaderLeft}>
                     <span
-                      className={mergeClasses(styles.variantProfileTag, styles.apCategoryBadgeBase)} ref={(el) => { if (el) { el.style.backgroundColor = `${profileConfig.accentColor}22`; el.style.color = profileConfig.accentColor; el.style.borderColor = `${profileConfig.accentColor}44`; } }}
+                      className={mergeClasses(styles.variantProfileTag, styles.apCategoryBadgeBase)}
+                      style={{
+                        backgroundColor: `${profileConfig.accentColor}22`,
+                        color: profileConfig.accentColor,
+                        borderColor: `${profileConfig.accentColor}44`,
+                      }}
                     >
                       {profileConfig.shortTag}
                     </span>
@@ -4327,36 +4763,52 @@ export function AddProductView(): React.JSX.Element {
                     icon={<Add20Regular />}
                     onClick={handleAddCustomVariant}
                     className={styles.variantCustomBtn}
-                    ref={(el) => { if (el) el.style.color = profileConfig.accentColor; }}
+                    style={{ color: profileConfig.accentColor }}
                   >
                     + Custom Variant
                   </Button>
                 </div>
 
                 {/* Size Suggestion Chips */}
-                {profileConfig.suggestedSizes.length > 0 && (
-                  <div>
-                    <Caption1 className={styles.variantChipsCaption}>
-                      Click sizes to add to inventory matrix:
-                    </Caption1>
-                    <div className={styles.variantChipsWrap}>
-                      {profileConfig.suggestedSizes.map((size) => {
-                        const isSelected = variants.some((v) => v.label.toLowerCase() === size.toLowerCase());
-                        return (
-                          <button
-                            key={size}
-                            type="button"
-                            onClick={() => handleToggleSize(size)}
-                            className={mergeClasses(styles.variantChipBtn, styles.apAccentBoxBase, isSelected ? undefined : styles.apAccentBoxInactive)} ref={(el) => { if (el && isSelected) { el.style.borderColor = profileConfig.accentColor; el.style.backgroundColor = `${profileConfig.accentColor}22`; el.style.color = profileConfig.accentColor; } }}
-                          >
-                            <span>{size}</span>
-                            {isSelected && <Checkmark16Filled className={styles.apStyle_114} />}
-                          </button>
-                        );
-                      })}
+                {(() => {
+                  const chipSizes =
+                    activeCategoryObj?.suggestedSizes && activeCategoryObj.suggestedSizes.length > 0
+                      ? activeCategoryObj.suggestedSizes
+                      : profileConfig.suggestedSizes;
+                  if (chipSizes.length === 0) return null;
+                  return (
+                    <div>
+                      <Caption1 className={styles.variantChipsCaption}>
+                        Click sizes to add to inventory matrix:
+                      </Caption1>
+                      <div className={styles.variantChipsWrap}>
+                        {chipSizes.map((size) => {
+                          const isSelected = variants.some((v) => v.label.toLowerCase() === size.toLowerCase());
+                          return (
+                            <button
+                              key={size}
+                              type="button"
+                              onClick={() => handleToggleSize(size)}
+                              className={mergeClasses(styles.variantChipBtn, styles.apAccentBoxBase, isSelected ? undefined : styles.apAccentBoxInactive)}
+                              style={
+                                isSelected
+                                  ? {
+                                      borderColor: profileConfig.accentColor,
+                                      backgroundColor: `${profileConfig.accentColor}22`,
+                                      color: profileConfig.accentColor,
+                                    }
+                                  : undefined
+                              }
+                            >
+                              <span>{size}</span>
+                              {isSelected && <Checkmark16Filled className={styles.apStyle_114} />}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* Variants Matrix Table */}
                 {variants.length > 0 && (
@@ -4385,8 +4837,8 @@ export function AddProductView(): React.JSX.Element {
                           v.price !== undefined
                             ? v.price
                             : v.priceDelta !== undefined && v.priceDelta !== 0
-                            ? (watchedPrice || 0) + v.priceDelta
-                            : (watchedPrice || undefined);
+                              ? (watchedPrice || 0) + v.priceDelta
+                              : (watchedPrice || undefined);
 
                         return (
                           <div key={v.id} className={styles.variantRowItem}>
@@ -4448,53 +4900,30 @@ export function AddProductView(): React.JSX.Element {
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
                 <Boxes size={18} color="#0078D4" />
                 <span style={{ fontWeight: 600, fontSize: '14px', color: tokens.colorNeutralForeground1 }}>
-                  Dual Units / Unit Conversion (Wholesale vs Retail)
+                  Pack Sizes / Unit Conversion
                 </span>
-                <span style={{ fontSize: '11px', backgroundColor: '#EFF6FC', color: tokens.colorPaletteBlueForeground2, padding: '2px 8px', borderRadius: '8px', fontWeight: 600 }}>
-                  Box ➔ Pieces
+                <span style={{ fontSize: '11px', backgroundColor: tokens.colorPaletteBlueBackground2, color: tokens.colorPaletteBlueForeground2, padding: '2px 8px', borderRadius: '8px', fontWeight: 600 }}>
+                  {packChainLabel(packExamples)}
                 </span>
               </div>
               <Caption1 style={{ color: tokens.colorNeutralForeground2, display: 'block', marginBottom: '14px' }}>
-                Configure wholesale packaging (e.g. Box, Carton, Dozen) and auto-conversion to retail selling pieces.
+                Stock is kept in the retail (base) unit. Add each pack size it comes in, smallest first, so it can be received and sold in any of them.
               </Caption1>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '12px' }}>
                 <Controller
                   control={productForm.control}
-                  name="primaryUnit"
-                  render={({ field }) => (
-                    <CustomInput
-                      label="Wholesale Unit"
-                      placeholder="e.g. BOX, CARTON"
-                      value={field.value || ''}
-                      onChange={field.onChange}
-                    />
-                  )}
-                />
-
-                <Controller
-                  control={productForm.control}
                   name="secondaryUnit"
                   render={({ field }) => (
                     <CustomInput
-                      label="Retail Unit"
-                      placeholder="e.g. PCS, PIECES"
+                      label="Retail (Base) Unit"
+                      placeholder={
+                        packExamples.base === (watchedUnit || 'PCS').toUpperCase()
+                          ? `Default ${watchedUnit || 'PCS'}`
+                          : `e.g. ${packExamples.base} (default ${watchedUnit || 'PCS'})`
+                      }
                       value={field.value || ''}
                       onChange={field.onChange}
-                    />
-                  )}
-                />
-
-                <Controller
-                  control={productForm.control}
-                  name="conversionRate"
-                  render={({ field }) => (
-                    <CustomInput
-                      label="Conversion Rate"
-                      type="number"
-                      placeholder="e.g. 12 (1 Box = 12 Pcs)"
-                      value={field.value !== undefined ? String(field.value) : ''}
-                      onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
                     />
                   )}
                 />
@@ -4513,78 +4942,18 @@ export function AddProductView(): React.JSX.Element {
                   )}
                 />
               </div>
-            </div>
 
-            {/* ── Feature: Batch Number, Expiry & Manufacturing Dates ── */}
-            <div style={{ marginTop: '16px', padding: '16px', borderRadius: '8px', backgroundColor: tokens.colorNeutralBackground3, border: '1px solid #F2E8A2' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Calendar20Regular style={{ color: tokens.colorStatusWarningForeground1 }} />
-                  <span style={{ fontWeight: 600, fontSize: '14px', color: tokens.colorNeutralForeground1 }}>
-                    Batch Number &amp; Expiry Tracking
-                  </span>
-                </div>
-                <Controller
-                  control={productForm.control}
-                  name="trackBatchExpiry"
-                  render={({ field }) => (
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '13px', fontWeight: 600, color: tokens.colorNeutralForeground1 }}>
-                      <input
-                        type="checkbox"
-                        checked={!!field.value}
-                        onChange={(e) => field.onChange(e.target.checked)}
-                      />
-                      Enable Expiry &amp; Batch
-                    </label>
-                  )}
-                />
-              </div>
-              <Caption1 style={{ color: tokens.colorNeutralForeground2, display: 'block', marginBottom: '14px' }}>
-                Track medicine/food batches, manufacturing dates, and automatically warn cashiers before selling expired products.
-              </Caption1>
-
-              {productForm.watch('trackBatchExpiry') && (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px' }}>
-                  <Controller
-                    control={productForm.control}
-                    name="batchNumber"
-                    render={({ field }) => (
-                      <CustomInput
-                        label="Batch / Lot Number"
-                        placeholder="e.g. BATCH-2026-04"
-                        value={field.value || ''}
-                        onChange={field.onChange}
-                      />
-                    )}
-                  />
-
-                  <Controller
-                    control={productForm.control}
-                    name="mfgDate"
-                    render={({ field }) => (
-                      <CustomInput
-                        label="Manufacturing Date (MFG)"
-                        type="date"
-                        value={field.value || ''}
-                        onChange={field.onChange}
-                      />
-                    )}
-                  />
-
-                  <Controller
-                    control={productForm.control}
-                    name="expiryDate"
-                    render={({ field }) => (
-                      <CustomInput
-                        label="Expiry Date (EXP)"
-                        type="date"
-                        value={field.value || ''}
-                        onChange={field.onChange}
-                      />
-                    )}
-                  />
-                </div>
-              )}
+              <PackLevelsEditor
+                rows={packRows}
+                examples={packExamples}
+                onChange={setPackRows}
+                baseUnit={productForm.watch('secondaryUnit')?.trim() || watchedUnit || 'PCS'}
+                basePrice={(() => {
+                  const sec = Number(productForm.watch('secondaryPrice')) || 0;
+                  const sell = Number(watchedPrice) || 0;
+                  return sec > 0 ? (sell > 0 ? Math.min(sec, sell) : sec) : sell;
+                })()}
+              />
             </div>
           </div>
 
@@ -4660,8 +5029,8 @@ export function AddProductView(): React.JSX.Element {
                     {variants.length > 0
                       ? `${variants.reduce((sum, v) => sum + (v.stock || 0), 0)} left`
                       : watchedModule === 'fastfood' && (watchedStock === null || watchedStock === undefined)
-                      ? 'Fresh Kitchen'
-                      : `${watchedStock ?? 50} left`}
+                        ? 'Fresh Kitchen'
+                        : `${watchedStock ?? 50} left`}
                   </div>
                 </div>
 
@@ -4777,28 +5146,31 @@ export function AddProductView(): React.JSX.Element {
 
             {/* Form Fields */}
             <div className={styles.dialogFieldsContainer}>
-              {/* 1. Target Store Module */}
-              <Controller
-                control={categoryForm.control}
-                name="module"
-                render={({ field }) => (
-                  <CustomSelect
-                    label="Target Store Module"
-                    required
-                    value={field.value}
-                    options={addCatModuleOptions}
-                    onChange={(val) => {
-                      const newMod = val as ModuleKey;
-                      field.onChange(newMod);
-                      if (newMod === 'fastfood') {
-                        categoryForm.setValue('profile', 'food');
-                      } else {
-                        categoryForm.setValue('profile', 'standard');
-                      }
-                    }}
-                  />
-                )}
-              />
+              {/* 1. Target Store Module (shown only when multiple modules exist) */}
+              {storeMod.hasMultipleModules && (
+                <Controller
+                  control={categoryForm.control}
+                  name="module"
+                  render={({ field }) => (
+                    <CustomSelect
+                      label="Target Store Module"
+                      required
+                      value={field.value}
+                      options={addCatModuleOptions}
+                      onChange={(val) => {
+                        const newMod = val as ModuleKey;
+                        field.onChange(newMod);
+                        if (newMod === 'fastfood') {
+                          categoryForm.setValue('profile', 'food');
+                        } else {
+                          const available = getFilteredProfileOptions('minimart', businessProfiles);
+                          categoryForm.setValue('profile', available[0]?.value || 'standard');
+                        }
+                      }}
+                    />
+                  )}
+                />
+              )}
 
               {/* 2. Industry Profile */}
               <div>
@@ -4863,7 +5235,7 @@ export function AddProductView(): React.JSX.Element {
                         label="Category Name"
                         required
                         autoFocus
-                        placeholder="e.g. Dvr, Cameras, Accessories..."
+                        placeholder="Enter category name..."
                         value={field.value}
                         onChange={(e) => field.onChange(e.target.value)}
                         error={categoryForm.formState.errors.name?.message}
@@ -4888,38 +5260,15 @@ export function AddProductView(): React.JSX.Element {
                 )}
               </div>
 
-              {/* 4. Sab Se Neechay: Preset Units & Sizes preview */}
-              {addCatProfileConfig && (
-                <div className={styles.apStyle_134}>
-                  {addCatProfileConfig.suggestedUnits && addCatProfileConfig.suggestedUnits.length > 0 && (
-                    <div className={styles.apStyle_135}>
-                      <span className={styles.apStyle_136}>Preset Units:</span>
-                      {addCatProfileConfig.suggestedUnits.map((unit) => (
-                        <span
-                          key={unit}
-                          className={styles.apRemBadgeStroke1}
-                        >
-                          {unit}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  {addCatProfileConfig.suggestedSizes && addCatProfileConfig.suggestedSizes.length > 0 && (
-                    <div className={styles.apStyle_135}>
-                      <span className={styles.apStyle_136}>Preset Sizes:</span>
-                      {addCatProfileConfig.suggestedSizes.map((size) => (
-                        <span
-                          key={size}
-                          className={styles.apCategoryBadgeBase} ref={(el) => { if (el) { el.style.backgroundColor = `${addCatProfileConfig.accentColor}18`; el.style.borderColor = `${addCatProfileConfig.accentColor}40`; el.style.color = addCatProfileConfig.accentColor; } }}
-                        >
-                          {size}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
+              {/* 4. Selectable Units & Variants for this Category */}
+              <CategoryUnitsVariantsPicker
+                selectedUnits={addCatUnits}
+                onChangeUnits={setAddCatUnits}
+                selectedSizes={addCatSizes}
+                onChangeSizes={setAddCatSizes}
+                profileSuggestedUnits={addCatProfileConfig?.suggestedUnits || []}
+                profileSuggestedSizes={addCatProfileConfig?.suggestedSizes || []}
+              />
             </div>
 
             {/* Modal Actions */}

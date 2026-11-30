@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { UserPermissionKey, userStorage, AppUser } from './userStorage';
+import { posApi } from '@/lib/api';
 
 export interface UserSession {
   id?: string;
@@ -116,11 +117,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   });
 
-  const logout = () => {
+  const endSession = (reason?: string) => {
+    // Logged while the session is still stored, so the entry names who signed out
+    if (user || localStorage.getItem('omnipos_user_session')) {
+      void posApi.logActivity({
+        action: reason ? 'auth.expired' : 'auth.logout',
+        entity: 'Sign-in',
+        summary: reason ? `Session ended: ${reason}` : 'Signed out',
+      });
+    }
     setUser(null);
     deleteCookie('omnipos_user_session');
     localStorage.removeItem('omnipos_user_session');
   };
+  const logout = () => endSession();
+
 
   // Automatically log out when the 24 hours expire even if the app stays open
   useEffect(() => {
@@ -128,12 +139,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const remainingTime = user.expiresAt - Date.now();
     if (remainingTime <= 0) {
-      logout();
+      endSession('24-hour session expired');
       return;
     }
 
     const timer = setTimeout(() => {
-      logout();
+      endSession('24-hour session expired');
     }, remainingTime);
 
     return () => clearTimeout(timer);
@@ -217,6 +228,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Save in Cookies with 24h expiration & max-age, and localStorage
     setCookie('omnipos_user_session', JSON.stringify(session), SESSION_DURATION_HOURS);
     localStorage.setItem('omnipos_user_session', JSON.stringify(session));
+    void posApi.logActivity({
+      action: 'auth.login',
+      entity: 'Sign-in',
+      entityId: session.id,
+      summary: `Signed in: ${session.name} (${session.username}, ${session.role})`,
+      userName: session.name,
+      userRole: session.role,
+    });
   };
 
   const hasPermission = (permission: UserPermissionKey): boolean => {

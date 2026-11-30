@@ -5,12 +5,14 @@ import {
   BarcodeScanner20Regular,
   Dismiss16Regular,
   Food20Regular,
-  Grid20Regular,
   GridKanban20Regular,
+  List20Regular,
   Search20Regular,
   ShoppingBag20Regular,
   Sparkle20Regular,
   Table20Regular,
+  Receipt20Regular,
+  AddCircle20Regular,
 } from '@fluentui/react-icons';
 import { playErrorBeep } from '@/lib/soundFx';
 
@@ -161,12 +163,16 @@ export function CommandBar({
       {/* Terminal mode (only when both POS modules are licensed) */}
       {hasFastFood && hasOmnimart && (
         <div style={segmentTrack} role="group" aria-label="Terminal mode">
-          {segmentButton({ active: module === 'fastfood', onClick: () => navigate('/pos/fastfood'), title: "Fast food restaurant (KOT, tables)", children: <>
-            <Food20Regular style={{ width: 16, height: 16 }} />
-            <span>Fast Food</span></> })}
-          {segmentButton({ active: module === 'minimart', onClick: () => navigate('/pos/omnimart'), title: "Retail mini mart (barcode scanner)", children: <>
-            <ShoppingBag20Regular style={{ width: 16, height: 16 }} />
-            <span>Mart</span></> })}
+          {segmentButton({
+            active: module === 'fastfood', onClick: () => navigate('/pos/fastfood'), title: "Fast food restaurant (KOT, tables)", children: <>
+              <Food20Regular style={{ width: 16, height: 16 }} />
+              <span>Fast Food</span></>
+          })}
+          {segmentButton({
+            active: module === 'minimart', onClick: () => navigate('/pos/omnimart'), title: "Retail mini mart (barcode scanner)", children: <>
+              <ShoppingBag20Regular style={{ width: 16, height: 16 }} />
+              <span>Mart</span></>
+          })}
         </div>
       )}
 
@@ -253,15 +259,93 @@ export function CommandBar({
 
       <div style={{ flex: 1 }} />
 
-      {/* Catalog view: touch tiles / cards / dense table (mart only) */}
+      {/* Quick Add Product & Stock In Button (F3) */}
+      <button
+        type="button"
+        onClick={() => pos.openQuickAdd()}
+        title="Quick Add Product & Stock In (F3)"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '6px',
+          height: '32px',
+          padding: '0 10px',
+          borderRadius: '4px',
+          border: `1px solid ${isDark ? 'rgba(16, 185, 129, 0.4)' : '#A7F3D0'}`,
+          backgroundColor: isDark ? 'rgba(16, 185, 129, 0.12)' : '#ECFDF5',
+          color: isDark ? '#34D399' : '#065F46',
+          fontSize: '12px',
+          fontFamily: F.font,
+          fontWeight: 700,
+          cursor: 'pointer',
+          whiteSpace: 'nowrap',
+          flexShrink: 0,
+        }}
+        onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = isDark ? 'rgba(16, 185, 129, 0.22)' : '#D1FAE5')}
+        onMouseLeave={(e) =>
+          (e.currentTarget.style.backgroundColor = isDark ? 'rgba(16, 185, 129, 0.12)' : '#ECFDF5')
+        }
+      >
+        <AddCircle20Regular style={{ width: 16, height: 16, color: isDark ? '#34D399' : '#059669' }} />
+        <span>Add quick item</span>
+        <span
+          style={{
+            fontSize: '10px',
+            padding: '1px 5px',
+            borderRadius: '3px',
+            backgroundColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.06)',
+            color: 'inherit',
+          }}
+        >
+          F3
+        </span>
+      </button>
+
+      {/* Bills / Invoices History Shortcut */}
+      <button
+        type="button"
+        onClick={() => pos.setShowRecentBillsModal(true)}
+        title="Bills History (Ctrl+B)"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '6px',
+          height: '32px',
+          padding: '0 10px',
+          borderRadius: '4px',
+          border: `1px solid ${F.border}`,
+          backgroundColor: isDark ? 'rgba(255, 255, 255, 0.045)' : '#FFFFFF',
+          color: F.textPrimary,
+          fontSize: '12px',
+          fontFamily: F.font,
+          fontWeight: 600,
+          cursor: 'pointer',
+          whiteSpace: 'nowrap',
+          flexShrink: 0,
+        }}
+        onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = subtleHover)}
+        onMouseLeave={(e) =>
+          (e.currentTarget.style.backgroundColor = isDark ? 'rgba(255, 255, 255, 0.045)' : '#FFFFFF')
+        }
+      >
+        <Receipt20Regular style={{ width: 16, height: 16, color: F.accentRed }} />
+        <span>Bills</span>
+      </button>
+
+      {/* Catalog view: touch tiles / item list */}
       <div style={segmentTrack} role="group" aria-label="Catalog view">
-        {segmentButton({ active: viewMode === 'tiles', onClick: () => setViewMode('tiles'), title: 'Touch tiles', children: <>
-          <GridKanban20Regular style={{ width: 16, height: 16 }} /></> })}
-        {segmentButton({ active: viewMode === 'grid', onClick: () => setViewMode('grid'), title: 'Product cards', children: <>
-          <Grid20Regular style={{ width: 16, height: 16 }} /></> })}
-        {module === 'minimart' &&
-          segmentButton({ active: viewMode === 'table', onClick: () => setViewMode('table'), title: 'Dense table', children: <>
-            <Table20Regular style={{ width: 16, height: 16 }} /></> })}
+        {segmentButton({
+          active: viewMode === 'tiles',
+          onClick: () => setViewMode('tiles'),
+          title: 'Touch tiles',
+          children: <GridKanban20Regular style={{ width: 16, height: 16 }} />
+        })}
+        {segmentButton({
+          active: viewMode === 'table',
+          onClick: () => setViewMode('table'),
+          title: 'Item list',
+          children: <List20Regular style={{ width: 16, height: 16 }} />
+        })}
       </div>
 
       {/* Featured item / meal builder card (fast food), hidden by default to save space */}

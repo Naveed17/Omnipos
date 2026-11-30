@@ -1,9 +1,9 @@
 {
   "name": "omnipos",
-  "version": "1.0.8",
+  "version": "1.0.20",
   "repository": {
     "type": "git",
-    "url": "https://github.com/aasim06/Omnipos.git"
+    "url": "https://github.com/Naveed17/Omnipos.git"
   },
   "private": true,
   "type": "module",
@@ -26,6 +26,7 @@
     "asar": true,
     "files": [
       "out/**/*",
+      "resources/**/*",
       "package.json"
     ],
     "extraResources": [
@@ -39,6 +40,7 @@
       }
     ],
     "win": {
+      "icon": "resources/icon.ico",
       "target": [
         "nsis"
       ],
@@ -50,7 +52,10 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Omnipos"
+      "shortcutName": "Omnipos",
+      "installerIcon": "resources/icon.ico",
+      "uninstallerIcon": "resources/icon.ico",
+      "installerHeaderIcon": "resources/icon.ico"
     },
     "directories": {
       "output": "release"
@@ -58,13 +63,15 @@
     "publish": [
       {
         "provider": "github",
-        "owner": "aasim06",
-        "repo": "Omnipos"
+        "owner": "Naveed17",
+        "repo": "Omnipos",
+        "releaseType": "release"
       }
     ]
   },
   "dependencies": {
     "@fluentui/react-components": "^9.74.7",
+    "@fluentui/react-datepicker-compat": "^0.6.41",
     "@fluentui/react-icons": "^2.0.339",
     "@hookform/resolvers": "^5.9.1",
     "@prisma/client": "^6.19.3",

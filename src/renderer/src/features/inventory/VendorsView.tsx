@@ -32,6 +32,8 @@ import {
   History20Regular,
 } from '@fluentui/react-icons';
 import { useQuery } from '@tanstack/react-query';
+import { KpiTile } from '@/components/win11';
+import type { KhataAging } from '@shared/khataAging';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -41,8 +43,9 @@ import { formatPKR } from '@/lib/utils';
 import { CustomInput, CustomSelect } from '@/components/ui';
 import { vendorStorage, Vendor } from './vendorStorage';
 import { useAppToast, useConfirmDialog } from '../../context/AppNotificationContext';
-import { PurchaseBillModal } from './PurchaseBillModal';
+import { openGrnModal } from './PurchaseBillModal';
 import { VendorLedgerModal } from './VendorLedgerModal';
+import { Pager, usePaged } from '@/components/common/Pager';
 
 const PARTY_TYPE_OPTIONS = [
   { value: 'Supplier (Vendor)', label: 'Supplier (Vendor)' },
@@ -61,6 +64,7 @@ const vendorSchema = z.object({
   phone: z.string().optional(),
   address: z.string().optional(),
   openingBalance: z.coerce.number().optional().default(0),
+  creditDays: z.coerce.number().min(0).optional().default(30),
 });
 
 type VendorFormData = z.infer<typeof vendorSchema>;
@@ -73,6 +77,7 @@ const editVendorSchema = z.object({
   phone: z.string().optional(),
   address: z.string().optional(),
   openingBalance: z.coerce.number().optional().default(0),
+  creditDays: z.coerce.number().min(0).optional().default(30),
 });
 
 type EditVendorFormData = z.infer<typeof editVendorSchema>;
@@ -82,9 +87,27 @@ import { useVendorsStyles, useStyles } from './vendors.styles';
 export function VendorsView(): React.JSX.Element {
   const styles = useVendorsStyles();
   const navigate = useNavigate();
-  const { notifySuccess } = useAppToast();
+  const { notifySuccess, notifyWarning } = useAppToast();
   const confirmModal = useConfirmDialog();
   const [vendors, setVendors] = useState<Vendor[]>(() => vendorStorage.getVendors());
+  // Payables aging (unpaid bills by age, overdue past each supplier's credit days)
+  const { data: aging = {}, refetch: refetchAging } = useQuery<Record<string, KhataAging>>({
+    queryKey: ['vendor-aging'],
+    queryFn: () => vendorStorage.fetchAging(),
+    staleTime: 0,
+    refetchOnMount: 'always',
+  });
+  const agingTotals = Object.values(aging).reduce(
+    (t, a) => ({
+      d0_30: t.d0_30 + a.buckets.d0_30,
+      d31_60: t.d31_60 + a.buckets.d31_60,
+      d61_90: t.d61_90 + a.buckets.d61_90,
+      d90p: t.d90p + a.buckets.d90p,
+      overdue: t.overdue + a.overdueAmount,
+      overdueCount: t.overdueCount + (a.overdue ? 1 : 0),
+    }),
+    { d0_30: 0, d31_60: 0, d61_90: 0, d90p: 0, overdue: 0, overdueCount: 0 }
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
@@ -96,9 +119,7 @@ export function VendorsView(): React.JSX.Element {
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const [printingVendor, setPrintingVendor] = useState<Vendor | null>(null);
 
-  // Purchase Bill & Vendor Ledger Modal States
-  const [isPurchaseBillOpen, setIsPurchaseBillOpen] = useState(false);
-  const [purchaseBillVendorId, setPurchaseBillVendorId] = useState<string | undefined>(undefined);
+  // Vendor Ledger Modal States
   const [isLedgerModalOpen, setIsLedgerModalOpen] = useState(false);
   const [ledgerVendor, setLedgerVendor] = useState<Vendor | null>(null);
 
@@ -136,6 +157,12 @@ export function VendorsView(): React.JSX.Element {
   });
 
   const onSave = (data: VendorFormData) => {
+    // One active supplier per name (purchases and returns also find suppliers by name)
+    const dup = vendorStorage.getVendors().find((v) => (v.name || '').trim().toLowerCase() === data.name.trim().toLowerCase());
+    if (dup) {
+      notifyWarning(`A supplier named "${dup.name}" already exists.`);
+      return;
+    }
     const created = vendorStorage.saveVendor({
       name: data.name,
       companyName: data.name,
@@ -144,6 +171,7 @@ export function VendorsView(): React.JSX.Element {
       phone: data.phone || '',
       address: data.address || '',
       openingBalance: data.openingBalance || 0,
+      creditDays: data.creditDays ?? 30,
     });
 
     setVendors(vendorStorage.getVendors());
@@ -158,6 +186,13 @@ export function VendorsView(): React.JSX.Element {
   };
 
   const onUpdate = (data: EditVendorFormData) => {
+    const dup = vendorStorage
+      .getVendors()
+      .find((v) => v.id !== data.id && (v.name || '').trim().toLowerCase() === data.name.trim().toLowerCase());
+    if (dup) {
+      notifyWarning(`A supplier named "${dup.name}" already exists.`);
+      return;
+    }
     vendorStorage.saveVendor({
       id: data.id,
       name: data.name,
@@ -167,11 +202,14 @@ export function VendorsView(): React.JSX.Element {
       phone: data.phone || '',
       address: data.address || '',
       openingBalance: data.openingBalance || 0,
+      creditDays: data.creditDays ?? 30,
     });
 
     setVendors(vendorStorage.getVendors());
     setIsDrawerOpen(false);
     setEditingVendor(null);
+    // A changed opening balance is posted to the ledger by the backend: refresh from it
+    void vendorStorage.syncWithServer().then(() => setVendors(vendorStorage.getVendors()));
   };
 
   const handleOpenEdit = (v: Vendor) => {
@@ -184,6 +222,7 @@ export function VendorsView(): React.JSX.Element {
       phone: v.phone || '',
       address: v.address || '',
       openingBalance: v.openingBalance || 0,
+      creditDays: v.creditDays ?? 30,
     });
     setIsDrawerOpen(true);
   };
@@ -194,16 +233,26 @@ export function VendorsView(): React.JSX.Element {
   };
 
   const handleDelete = async (id: string) => {
+    const v = vendors.find((x) => x.id === id);
+    if (v && Math.abs(vendorStorage.getBalance(v)) >= 0.01) {
+      notifyWarning(`${v.name} still has a balance of ${formatPKR(vendorStorage.getBalance(v))}. Settle it before removing the supplier.`);
+      return;
+    }
     const ok = await confirmModal({
-      title: 'Delete Vendor',
-      message: 'Are you sure you want to delete this vendor record? This action cannot be undone.',
-      confirmLabel: 'Delete Vendor',
+      title: 'Remove supplier',
+      message:
+        'A supplier with purchases or payments on record is archived: hidden from lists, with its ledger and bills kept. A supplier with no history is deleted.',
+      confirmLabel: 'Remove supplier',
       intent: 'danger',
     });
     if (ok) {
-      vendorStorage.deleteVendor(id);
-      setVendors(vendorStorage.getVendors());
-      notifySuccess('Vendor record deleted successfully');
+      try {
+        const { archived } = await vendorStorage.removeVendor(id);
+        setVendors(vendorStorage.getVendors());
+        notifySuccess(archived ? 'Supplier archived. Its ledger and bills are kept.' : 'Supplier deleted.');
+      } catch (err: any) {
+        notifyWarning(err?.message || 'Could not remove the supplier');
+      }
     }
   };
 
@@ -218,6 +267,18 @@ export function VendorsView(): React.JSX.Element {
       (v.address && v.address.toLowerCase().includes(q))
     );
   });
+
+  const {
+    pageItems: pagedVendors,
+    page,
+    setPage,
+    pageCount,
+    total,
+    from,
+    to,
+    pageSize,
+    setPageSize,
+  } = usePaged(filteredVendors, 25, searchQuery);
 
   const isAllSelected = filteredVendors.length > 0 && selectedIds.length === filteredVendors.length;
 
@@ -327,6 +388,21 @@ export function VendorsView(): React.JSX.Element {
               )}
             />
 
+            {/* Credit terms */}
+            <Controller
+              name="creditDays"
+              control={form.control}
+              render={({ field }) => (
+                <CustomInput
+                  label="Credit days"
+                  type="number"
+                  placeholder="30"
+                  value={field.value !== undefined ? String(field.value) : '30'}
+                  onChange={(e) => field.onChange(e.target.value === '' ? 30 : Number(e.target.value))}
+                />
+              )}
+            />
+
             {/* Field 6: COMPANY / ADDRESS NOTE */}
             <Controller
               name="address"
@@ -362,8 +438,7 @@ export function VendorsView(): React.JSX.Element {
             appearance="primary"
             icon={<Receipt20Regular />}
             onClick={() => {
-              setPurchaseBillVendorId(undefined);
-              setIsPurchaseBillOpen(true);
+              openGrnModal(undefined);
             }}
             style={{
               backgroundColor: '#0078D4',
@@ -376,6 +451,20 @@ export function VendorsView(): React.JSX.Element {
           >
             + New Purchase Bill (Kharidari)
           </Button>
+        </div>
+
+        {/* Payables aging */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, marginBottom: 12 }}>
+          <KpiTile label="Owed 0–30 days" value={formatPKR(agingTotals.d0_30)} />
+          <KpiTile label="31–60 days" value={formatPKR(agingTotals.d31_60)} tone={agingTotals.d31_60 > 0 ? 'warning' : 'neutral'} />
+          <KpiTile label="61–90 days" value={formatPKR(agingTotals.d61_90)} tone={agingTotals.d61_90 > 0 ? 'warning' : 'neutral'} />
+          <KpiTile label="90+ days" value={formatPKR(agingTotals.d90p)} tone={agingTotals.d90p > 0 ? 'danger' : 'neutral'} />
+          <KpiTile
+            label="Overdue"
+            value={formatPKR(agingTotals.overdue)}
+            tone={agingTotals.overdue > 0 ? 'danger' : 'success'}
+            footer={<span>{agingTotals.overdueCount} supplier{agingTotals.overdueCount === 1 ? '' : 's'} past their credit days</span>}
+          />
         </div>
 
         {/* Filter Bar */}
@@ -419,7 +508,7 @@ export function VendorsView(): React.JSX.Element {
                   </td>
                 </tr>
               ) : (
-                filteredVendors.map((v) => {
+                pagedVendors.map((v) => {
                   const isChecked = selectedIds.includes(v.id);
                   const dt = new Date(v.createdAt || Date.now());
 
@@ -455,8 +544,15 @@ export function VendorsView(): React.JSX.Element {
                           {v.address || '—'}
                         </span>
                       </td>
-                      <td className={mergeClasses(styles.td, (v.openingBalance || 0) > 0 ? styles.tdBalanceDebit : styles.tdBalanceCredit)}>
-                        {formatPKR(v.openingBalance || 0)}
+                      <td className={mergeClasses(styles.td, vendorStorage.getBalance(v) > 0 ? styles.tdBalanceDebit : styles.tdBalanceCredit)}>
+                        {formatPKR(vendorStorage.getBalance(v))}
+                        {aging[v.id]?.overdue && (
+                          <div>
+                            <Badge appearance="tint" color="danger" size="small">
+                              Overdue {formatPKR(aging[v.id].overdueAmount)} · {aging[v.id].daysOutstanding}d
+                            </Badge>
+                          </div>
+                        )}
                       </td>
                       <td className={styles.td}>
                         <span className={styles.secondaryText}>
@@ -471,8 +567,7 @@ export function VendorsView(): React.JSX.Element {
                             size="small"
                             icon={<Receipt20Regular style={{ color: '#0078D4' }} />}
                             onClick={() => {
-                              setPurchaseBillVendorId(v.id);
-                              setIsPurchaseBillOpen(true);
+                              openGrnModal(v.id);
                             }}
                             className={styles.actionBtnStockIn}
                             title="New Purchase Bill (Kharidari Invoice)"
@@ -539,6 +634,21 @@ export function VendorsView(): React.JSX.Element {
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Pagination Bar */}
+        <div style={{ padding: '4px 12px', borderTop: `1px solid ${tokens.colorNeutralStroke2}`, backgroundColor: tokens.colorNeutralBackground1 }}>
+          <Pager
+            page={page}
+            pageCount={pageCount}
+            setPage={setPage}
+            total={total}
+            from={from}
+            to={to}
+            pageSize={pageSize}
+            onPageSizeChange={setPageSize}
+            noun="vendors"
+          />
         </div>
       </div>
 
@@ -643,12 +753,26 @@ export function VendorsView(): React.JSX.Element {
                   control={editForm.control}
                   render={({ field }) => (
                     <CustomInput
-                      label="Opening / Current Balance (PKR)"
+                      label="Opening Balance (PKR)"
                       type="number"
                       placeholder="0"
                       value={field.value !== undefined ? String(field.value) : '0'}
                       onChange={(e) => field.onChange(Number(e.target.value) || 0)}
                       error={editForm.formState.errors.openingBalance?.message}
+                    />
+                  )}
+                />
+
+                <Controller
+                  name="creditDays"
+                  control={editForm.control}
+                  render={({ field }) => (
+                    <CustomInput
+                      label="Credit days"
+                      type="number"
+                      placeholder="30"
+                      value={field.value !== undefined ? String(field.value) : '30'}
+                      onChange={(e) => field.onChange(e.target.value === '' ? 30 : Number(e.target.value))}
                     />
                   )}
                 />
@@ -758,7 +882,7 @@ export function VendorsView(): React.JSX.Element {
                   <div className={styles.slipBalanceBox}>
                     <div className={styles.slipBalanceRow}>
                       <span>CURRENT BALANCE:</span>
-                      <span>{formatPKR(printingVendor.openingBalance || 0)}</span>
+                      <span>{formatPKR(vendorStorage.getBalance(printingVendor))}</span>
                     </div>
                   </div>
 
@@ -790,20 +914,16 @@ export function VendorsView(): React.JSX.Element {
         </DialogSurface>
       </Dialog>
 
-      {/* ── PURCHASE BILL MODAL (Kharidari Invoice) ── */}
-      <PurchaseBillModal
-        isOpen={isPurchaseBillOpen}
-        onClose={() => setIsPurchaseBillOpen(false)}
-        initialVendorId={purchaseBillVendorId}
-        onSuccess={() => setVendors(vendorStorage.getVendors())}
-      />
-
       {/* ── VENDOR ACCOUNT LEDGER MODAL (Khata & Payments) ── */}
       <VendorLedgerModal
         isOpen={isLedgerModalOpen}
         onClose={() => setIsLedgerModalOpen(false)}
         vendor={ledgerVendor}
-        onVendorUpdated={() => setVendors(vendorStorage.getVendors())}
+        aging={ledgerVendor ? aging[ledgerVendor.id] ?? null : null}
+        onVendorUpdated={() => {
+          setVendors(vendorStorage.getVendors());
+          void refetchAging();
+        }}
       />
     </div>
   );
