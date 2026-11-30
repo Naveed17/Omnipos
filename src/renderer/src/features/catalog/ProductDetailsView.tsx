@@ -30,6 +30,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { posApi } from '@/lib/api';
 import { offlineDb } from '@/lib/offlineDb';
 import { Product, ProductVariant } from '@shared/types';
+import { getPackLevels, parsePackUnits, formatPackBreakdown } from '@shared/packUnits';
 import { formatPKR } from '@/lib/utils';
 import { CustomInput, CustomSelect } from '@/components/ui';
 import { CustomDateField } from '@/components/ui/CustomDateField';
@@ -288,6 +289,8 @@ export function ProductDetailsView(): React.JSX.Element {
   const cost = product.costPrice || 0;
   const price = product.price || 0;
   const stock = product.openingStock ?? 0;
+  // Several pack sizes (Carton / Box / Strip) are edited in the full product form only
+  const hasPackLevels = parsePackUnits(product.packUnits).length > 0;
   const profitMargin = price > 0 ? Math.round(((price - cost) / price) * 100) : 0;
   const totalStockValueCost = stock * cost;
   const totalStockValueRetail = stock * price;
@@ -582,8 +585,24 @@ export function ProductDetailsView(): React.JSX.Element {
                 </div>
                 <div style={{ backgroundColor: tokens.colorNeutralBackground3, padding: '10px 12px', borderRadius: '8px', border: `1px solid ${tokens.colorNeutralStroke2}` }}>
                   <span style={{ fontSize: '11px', color: tokens.colorNeutralForeground2, fontWeight: 600, display: 'block' }}>CONVERSION RATIO</span>
-                  <strong style={{ fontSize: '15px' }}>1 {product.primaryUnit || 'BOX'} = {product.conversionRate || 1} {product.secondaryUnit || 'PCS'}</strong>
+                  {parsePackUnits(product.packUnits).length > 0 ? (
+                    getPackLevels(product).map((l) => (
+                      <strong key={l.key} style={{ fontSize: '15px', display: 'block' }}>
+                        1 {l.unit} = {l.factor} {product.secondaryUnit || product.unit || 'PCS'}
+                      </strong>
+                    ))
+                  ) : (
+                    <strong style={{ fontSize: '15px' }}>1 {product.primaryUnit || 'BOX'} = {product.conversionRate || 1} {product.secondaryUnit || 'PCS'}</strong>
+                  )}
                 </div>
+                {Number(product.openingStock) > 0 && getPackLevels(product).length > 0 && (
+                  <div style={{ backgroundColor: tokens.colorNeutralBackground3, padding: '10px 12px', borderRadius: '8px', border: `1px solid ${tokens.colorNeutralStroke2}` }}>
+                    <span style={{ fontSize: '11px', color: tokens.colorNeutralForeground2, fontWeight: 600, display: 'block' }}>STOCK IN PACKS</span>
+                    <strong style={{ fontSize: '15px' }}>
+                      {formatPackBreakdown(Number(product.openingStock), getPackLevels(product), product.secondaryUnit || product.unit || 'PCS')}
+                    </strong>
+                  </div>
+                )}
                 {product.secondaryPrice !== undefined && (
                   <div style={{ backgroundColor: tokens.colorNeutralBackground3, padding: '10px 12px', borderRadius: '8px', border: `1px solid ${tokens.colorNeutralStroke2}` }}>
                     <span style={{ fontSize: '11px', color: tokens.colorNeutralForeground2, fontWeight: 600, display: 'block' }}>RETAIL PIECE PRICE</span>
@@ -753,6 +772,8 @@ export function ProductDetailsView(): React.JSX.Element {
                   value={editPrimaryUnit}
                   onChange={(e) => setEditPrimaryUnit(e.target.value)}
                   placeholder="BOX"
+                  disabled={hasPackLevels}
+                  title={hasPackLevels ? 'This item has several pack sizes: edit them in the full product form' : undefined}
                 />
                 <CustomInput
                   label="Retail Unit (e.g. PCS)"
@@ -768,6 +789,8 @@ export function ProductDetailsView(): React.JSX.Element {
                   value={editConversionRate !== '' ? String(editConversionRate) : ''}
                   onChange={(e) => setEditConversionRate(e.target.value === '' ? '' : Number(e.target.value))}
                   placeholder="12"
+                  disabled={hasPackLevels}
+                  title={hasPackLevels ? 'This item has several pack sizes: edit them in the full product form' : undefined}
                 />
                 <CustomInput
                   label="Retail Piece Price (PKR)"

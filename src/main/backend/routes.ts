@@ -15,6 +15,7 @@ import { parseRefundItems, returnedQtyByLine, billPriceFactor, lineRefundValue }
 import { nextQuoteNumber, sameQuoteNumber, nextCreditNoteNumber, applyQuotationSale, nextYearlyNumber } from '@shared/quotes';
 import { computeKhataAging } from '@shared/khataAging';
 import { computeProfitReport } from '@shared/salesReport';
+import { parsePackUnits, legacyConversionOf, unitFactorFor } from '@shared/packUnits';
 import { evaluateStockAlerts, readLowStockDefault, alertLimitFor, LOW_STOCK_DEFAULT_SETTING } from './stockAlerts';
 
 export function saveBase64Image(dataUrlOrBase64: string, prefix: string): string | null {
@@ -46,13 +47,16 @@ export function saveBase64Image(dataUrlOrBase64: string, prefix: string): string
 }
 
 /**
- * Quantity of a sale / return line in the product's base (retail) unit. A line sold in the
- * wholesale unit (selectedUnit 'primary', e.g. 1 Carton) is multiplied by the conversion rate.
+ * Quantity of a sale / return line in the product's base (retail) unit. A line sold in a pack
+ * unit (selectedUnit 'primary' for the legacy wholesale unit, 'pack:<UNIT>' for a pack level,
+ * e.g. 1 Carton) is multiplied by the base units that pack holds.
  */
-export function baseQuantity(line: { quantity?: unknown; selectedUnit?: unknown }, product: { conversionRate?: number | null } | null): number {
+export function baseQuantity(
+  line: { quantity?: unknown; selectedUnit?: unknown },
+  product: { conversionRate?: number | null; primaryUnit?: string | null; packUnits?: unknown } | null,
+): number {
   const qty = Number(line.quantity || 1);
-  const rate = Number(product?.conversionRate || 0);
-  return round3(line.selectedUnit === 'primary' && rate > 1 ? qty * rate : qty);
+  return round3(qty * unitFactorFor(line.selectedUnit, product));
 }
 
 /** Deterministic id for the 'out' movement of a POS sale line (client writes the same id offline). */
@@ -309,7 +313,7 @@ export function sanitizeProduct(raw: any) {
     'openingStock', 'prepTime', 'displayOrder', 'tags', 'allergens',
     'isAvailable', 'imageBase64', 'imageUrl', 'variants', 'batchNumber', 'expiryDate', 'recipe',
     'itemRole', 'barcode', 'primaryUnit', 'secondaryUnit', 'conversionRate', 'secondaryPrice',
-    'genericName'
+    'genericName', 'packUnits'
   ];
   const out: any = {};
   for (const k of allowed) {
@@ -326,6 +330,16 @@ export function sanitizeProduct(raw: any) {
         out[k] = raw[k] === null || raw[k] === '' || raw[k] === undefined ? null : Math.round(Number(raw[k]));
       } else if (k === 'variants') {
         out[k] = Array.isArray(raw[k]) ? JSON.stringify(raw[k]) : typeof raw[k] === 'string' ? raw[k] : null;
+      } else if (k === 'packUnits') {
+        // Pack levels (Carton / Box / Strip …): stored cleaned; the largest also fills the
+        // single wholesale-unit fields so older code paths see a matching conversion.
+        const packs = raw[k] === null || raw[k] === '' ? [] : parsePackUnits(raw[k]);
+        out[k] = packs.length ? JSON.stringify(packs) : null;
+        const legacy = legacyConversionOf(packs);
+        if (legacy) {
+          out.primaryUnit = legacy.primaryUnit;
+          out.conversionRate = legacy.conversionRate;
+        }
       } else if (k === 'recipe') {
         out[k] = Array.isArray(raw[k]) ? JSON.stringify(raw[k]) : typeof raw[k] === 'string' ? raw[k] : null;
       } else if (k === 'tags' || k === 'allergens') {
@@ -3422,7 +3436,7 @@ export function registerRoutes(app: Express): void {
       const [orders, expenses, products, refunds, movements] = await Promise.all([
         db.order.findMany({ include: { lines: true } }),
         db.expense.findMany(),
-        db.product.findMany({ select: { id: true, name: true, costPrice: true, conversionRate: true } }),
+        db.product.findMany({ select: { id: true, name: true, costPrice: true, conversionRate: true, primaryUnit: true, packUnits: true } }),
         (db as any).orderRefund.findMany(),
         db.stockMovement.findMany({
           where: { id: { startsWith: 'sale_' } },

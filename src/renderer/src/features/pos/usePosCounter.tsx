@@ -7,6 +7,7 @@ import React, { useState } from 'react';
 import { getTokens } from '@/features/pos/posTokens';
 import { useLicense } from '@/features/auth/LicenseModulesContext';
 import { CartLine, Category, Order, Product } from '@shared/types';
+import { getPackLevels, BASE_UNIT_KEY, LEGACY_PACK_KEY } from '@shared/packUnits';
 import { StoreSettings } from '@/features/admin/AdminSettingsView';
 import { KEYS, storage } from '@/lib/storage';
 import { generateQrDataUrl } from '@/lib/qrCode';
@@ -844,7 +845,7 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
       );
       if (existsIndex > -1) {
         const lineFactor = prev[existsIndex].unitFactor || 1;
-        if (!isFood && (!variantLabel || prev[existsIndex].selectedUnit === 'primary') && product.openingStock !== undefined && product.openingStock !== null) {
+        if (!isFood && (!variantLabel || isPackLine(prev[existsIndex])) && product.openingStock !== undefined && product.openingStock !== null) {
           const inCartBase = prev.filter((i) => i.productId === product.id).reduce((s, i) => s + cartLineBaseQty(i), 0);
           if (inCartBase + qty * lineFactor > product.openingStock) {
             playErrorBeep();
@@ -876,9 +877,13 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
     });
     playBeep();
   }, []);
+  /**
+   * Add a product in one of its selling units: the base unit ('secondary') or a pack key from
+   * getUnitConversion().units ('primary' for a single wholesale unit, 'pack:<UNIT>' for a level).
+   */
   const addDualUnitToCart = React.useCallback((
     product: Product,
-    unitType: 'primary' | 'secondary',
+    unitKey: string,
     qty = 1
   ): boolean => {
     const conv = getUnitConversion(product);
@@ -886,12 +891,13 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
       addToCart(product, qty);
       return true;
     }
-    const isPrimary = unitType === 'primary';
+    const sellUnit = conv.units.find((u) => u.key === unitKey) || conv.units[0];
+    const isPack = sellUnit.key !== BASE_UNIT_KEY;
     const isFood = product.module === 'fastfood';
-    const unitPrice = isPrimary ? conv.wholesalePrice : conv.retailPrice;
-    const unitLabel = isPrimary ? conv.wholesale : conv.retail;
-    const unitFactor = isPrimary ? conv.rate : 1;
-    const variantLabel = isPrimary ? conv.wholesale : undefined;
+    const unitPrice = sellUnit.price;
+    const unitLabel = sellUnit.unit;
+    const unitFactor = sellUnit.factor;
+    const variantLabel = isPack ? sellUnit.unit : undefined;
     const addedBaseQty = qty * unitFactor;
 
     if (!isFood && product.openingStock !== null && product.openingStock !== undefined) {
@@ -924,8 +930,8 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
           batchNumber: product.batchNumber,
           expiryDate: product.expiryDate,
           unitLabel,
-          selectedUnit: isPrimary ? 'primary' : 'secondary',
-          unitFactor: isPrimary ? conv.rate : undefined,
+          selectedUnit: sellUnit.key,
+          unitFactor: isPack ? unitFactor : undefined,
           imageUrl: product.imageUrl,
         },
       ];
@@ -946,7 +952,7 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
       if (delta > 0) {
         const prod = products.find((p) => p.id === productId);
         const tracksStock = prod && prod.openingStock !== null && prod.openingStock !== undefined;
-        if (tracksStock && (!variantLabel || item.selectedUnit === 'primary')) {
+        if (tracksStock && (!variantLabel || isPackLine(item))) {
           const inCartBase = prev.filter((i) => i.productId === productId).reduce((s, i) => s + cartLineBaseQty(i), 0);
           if (inCartBase + delta * (item.unitFactor || 1) > (prod!.openingStock as number)) {
             playErrorBeep();
@@ -967,17 +973,24 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
    * Carton lines are priced at the product's Selling Price, piece lines at the Retail Piece
    * Price; stock is always checked and deducted in pieces.
    */
-  const switchCartLineUnit = React.useCallback((productId: string, variantLabel: string | undefined, to: 'primary' | 'secondary') => {
+  const switchCartLineUnit = React.useCallback((productId: string, variantLabel: string | undefined, to: string) => {
     const prod = products.find((p) => p.id === productId);
     const conv = getUnitConversion(prod);
     if (!prod || !conv) return;
+    const target = conv.units.find((u) => u.key === to);
+    if (!target) return;
     setCart((prev) => {
       const line = prev.find((i) => i.productId === productId && i.variantLabel === variantLabel);
-      if (!line || (line.selectedUnit === 'primary') === (to === 'primary')) return prev;
-      const next: CartLine =
-        to === 'primary'
-          ? { ...line, variantLabel: conv.wholesale, selectedUnit: 'primary', unitFactor: conv.rate, unitPrice: conv.wholesalePrice, unitLabel: conv.wholesale }
-          : { ...line, variantLabel: undefined, selectedUnit: 'secondary', unitFactor: undefined, unitPrice: conv.retailPrice, unitLabel: conv.retail };
+      if (!line || (line.selectedUnit || BASE_UNIT_KEY) === target.key) return prev;
+      const isPack = target.key !== BASE_UNIT_KEY;
+      const next: CartLine = {
+        ...line,
+        variantLabel: isPack ? target.unit : undefined,
+        selectedUnit: target.key,
+        unitFactor: isPack ? target.factor : undefined,
+        unitPrice: target.price,
+        unitLabel: target.unit,
+      };
       const others = prev.filter((i) => i !== line);
       const merged = others.find((i) => i.productId === productId && i.variantLabel === next.variantLabel);
       const result = merged
@@ -1583,10 +1596,35 @@ export type PosCounterState = ReturnType<typeof usePosCounter>;
  * Selling Price is the wholesale (Carton) price; Retail Piece Price is the per-piece price
  * (falls back to Selling Price ÷ rate). Products with sizes/variants are not converted.
  */
-export function getUnitConversion(p?: Product | null) {
-  const rate = Number(p?.conversionRate || 0);
-  if (!p || !p.primaryUnit || rate <= 1 || (p.variants && p.variants.length > 0)) return null;
+export function getUnitConversion(p?: Product | null): UnitConversion | null {
+  if (!p || (p.variants && p.variants.length > 0)) return null;
+  const levels = getPackLevels(p);
+  if (!levels.length) return null;
+  const retail = p.secondaryUnit || p.unit || 'PCS';
 
+  // Several pack levels (Carton → Box → Strip → Tablet): the base unit sells at the retail
+  // price, each pack at its own price or the retail price × the units it holds.
+  if (levels[0].key !== LEGACY_PACK_KEY) {
+    const basePrice = Number(p.price) || 0;
+    const secPrice = Number(p.secondaryPrice) || 0;
+    const retailPrice = secPrice > 0 ? (basePrice > 0 ? Math.min(secPrice, basePrice) : secPrice) : basePrice;
+    const packs: SellUnit[] = levels
+      .slice()
+      .reverse()
+      .map((l) => ({ key: l.key, unit: l.unit, factor: l.factor, price: l.price ?? Math.round(retailPrice * l.factor * 100) / 100 }));
+    const largest = packs[packs.length - 1];
+    return {
+      rate: largest.factor,
+      wholesale: largest.unit,
+      retail,
+      wholesalePrice: largest.price,
+      retailPrice,
+      units: [{ key: BASE_UNIT_KEY, unit: retail, factor: 1, price: retailPrice }, ...packs],
+    };
+  }
+
+  const rate = levels[0].factor;
+  const primaryUnit = levels[0].unit;
   const basePrice = Number(p.price) || 0;
   const secPrice = Number(p.secondaryPrice) || 0;
 
@@ -1608,7 +1646,7 @@ export function getUnitConversion(p?: Product | null) {
   } else {
     // Single price provided (basePrice):
     // If unit matches wholesale unit (e.g. Box), basePrice is for Box:
-    const isWholesaleBase = p.unit && p.primaryUnit && p.unit.trim().toLowerCase() === p.primaryUnit.trim().toLowerCase();
+    const isWholesaleBase = p.unit && p.unit.trim().toLowerCase() === primaryUnit.trim().toLowerCase();
     if (isWholesaleBase) {
       wholesalePrice = basePrice;
       retailPrice = Math.round((basePrice / rate) * 100) / 100;
@@ -1621,15 +1659,46 @@ export function getUnitConversion(p?: Product | null) {
 
   return {
     rate,
-    wholesale: p.primaryUnit,
-    retail: p.secondaryUnit || p.unit || 'PCS',
+    wholesale: primaryUnit,
+    retail,
     wholesalePrice,
     retailPrice,
+    units: [
+      { key: BASE_UNIT_KEY, unit: retail, factor: 1, price: retailPrice },
+      { key: LEGACY_PACK_KEY, unit: primaryUnit, factor: rate, price: wholesalePrice },
+    ],
   };
+}
+
+/** A unit a product can be sold in: the base unit or one of its packs. */
+export interface SellUnit {
+  /** Goes into the line's selectedUnit: 'secondary' (base), 'primary' (single wholesale unit) or 'pack:<UNIT>' */
+  key: string;
+  unit: string;
+  /** Base units in one of this unit */
+  factor: number;
+  price: number;
+}
+
+export interface UnitConversion {
+  /** Largest pack: base units in it, its name and price */
+  rate: number;
+  wholesale: string;
+  wholesalePrice: number;
+  /** Base unit name and price */
+  retail: string;
+  retailPrice: number;
+  /** Every unit it sells in, base unit first, then packs smallest to largest */
+  units: SellUnit[];
+}
+
+/** True when a line is in a pack unit (Carton, Box…) rather than the base unit. */
+export function isPackLine(line: Pick<CartLine, 'selectedUnit'>): boolean {
+  return !!line.selectedUnit && line.selectedUnit !== BASE_UNIT_KEY;
 }
 
 /** Stock (base) units a cart line will deduct. */
 export function cartLineBaseQty(line: Pick<CartLine, 'quantity' | 'unitFactor' | 'selectedUnit'>): number {
-  const factor = line.selectedUnit === 'primary' ? Number(line.unitFactor || 1) : 1;
+  const factor = isPackLine(line) ? Number(line.unitFactor || 1) : 1;
   return Math.round(Number(line.quantity || 0) * factor * 1000) / 1000;
 }

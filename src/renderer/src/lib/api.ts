@@ -5,6 +5,7 @@ import { KEYS, storage } from './storage';
 import { uid } from './utils';
 import { normalizePhone } from './khataRules';
 import { computeKhataAging, KhataAging } from '@shared/khataAging';
+import { unitFactorFor } from '@shared/packUnits';
 import { nextQuoteNumber, nextRevisionNumber, applyQuotationSale, quoteLineRemaining } from '@shared/quotes';
 import { parseRecipe, recipeLinesFor, recipeMovementId, RECIPE_USAGE_REASON } from './recipes';
 import { decodeProductVariants, encodeProductVariants, setLocalVariantRegistry } from './variants';
@@ -256,11 +257,13 @@ export function currentUserName(): string | undefined {
   }
 }
 
-/** Quantity of a sale line in the product's base unit (wholesale-unit lines × conversion rate). */
-function baseQuantity(line: { quantity?: number; selectedUnit?: string }, product: Pick<Product, 'conversionRate'> | undefined): number {
+/** Quantity of a sale line in the product's base unit (pack-unit lines × base units per pack). */
+function baseQuantity(
+  line: { quantity?: number; selectedUnit?: string },
+  product: Pick<Product, 'conversionRate' | 'primaryUnit' | 'packUnits'> | undefined,
+): number {
   const qty = Number(line.quantity || 1);
-  const rate = Number(product?.conversionRate || 0);
-  return round3(line.selectedUnit === 'primary' && rate > 1 ? qty * rate : qty);
+  return round3(qty * unitFactorFor(line.selectedUnit, product));
 }
 
 /** One row of the activity log (who did what). */

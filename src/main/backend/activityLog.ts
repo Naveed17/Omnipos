@@ -97,6 +97,7 @@ const PRODUCT_FIELDS: [string, string][] = [
   ['isAvailable', 'Available'],
   ['secondaryPrice', 'Unit price'],
   ['conversionRate', 'Units per pack'],
+  ['packUnits', 'Pack sizes'],
 ];
 
 function productChanges(before: any, after: any): string[] {

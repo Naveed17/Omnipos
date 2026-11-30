@@ -1,3 +1,6 @@
+import type { PackUnit } from './packUnits';
+export type { PackUnit };
+
 export type ModuleKey = "fastfood" | "minimart";
 
 export interface Product {
@@ -20,6 +23,8 @@ export interface Product {
   secondaryUnit?: string; // e.g. "Piece" / "Pouch"
   conversionRate?: number; // e.g. 1 Carton = 24 Pieces
   secondaryPrice?: number; // Retail selling price per secondary unit (PKR)
+  /** Pack levels above the base unit, e.g. Box = 100 Tablet (JSON string straight from the DB) */
+  packUnits?: PackUnit[] | string;
   genericName?: string; // Formula / Generic / Salt name (Pharmacy)
   trackBatchExpiry?: boolean;
   batchNumber?: string;
@@ -205,7 +210,10 @@ export interface PurchaseBillLine {
   variantId?: string;
   variantLabel?: string;
   quantity: number; // in the line's unit (see unitMode)
-  unitMode?: 'base' | 'wholesale'; // 'wholesale' = quantity / cost are per carton / box
+  /** 'base', 'wholesale' (the largest pack, older bills) or a pack level key ('pack:BOX'): quantity / cost are per that unit */
+  unitMode?: 'base' | 'wholesale' | string;
+  /** Name of the pack unit the line was received in (e.g. "BOX"), for printing */
+  unitName?: string;
   unitCost: number; // per the line's unit
   /** Free units from the supplier (e.g. 10 + 1), in the line's unit; stocked at no extra cost */
   bonusQty?: number;

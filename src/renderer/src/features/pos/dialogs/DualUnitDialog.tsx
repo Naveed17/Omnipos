@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { PosCounterState } from '@/features/pos/usePosCounter';
 import { Box20Regular, Dismiss20Regular, CheckmarkCircle20Filled, Add20Regular, Subtract20Regular } from '@fluentui/react-icons';
 import { DIALOG_SHADOW, DIALOG_SMOKE, useEscapeToClose } from '@/features/pos/posDialog';
+import { formatPackBreakdown, getPackLevels } from '@shared/packUnits';
 
 export function DualUnitDialog({ pos }: { pos: PosCounterState }) {
   const {
@@ -13,7 +14,7 @@ export function DualUnitDialog({ pos }: { pos: PosCounterState }) {
     getUnitConversion,
   } = pos;
 
-  const [selectedUnit, setSelectedUnit] = useState<'primary' | 'secondary'>('secondary');
+  const [selectedUnit, setSelectedUnit] = useState<string>('secondary');
   const [qty, setQty] = useState<number>(1);
 
   // Reset defaults when product opens
@@ -28,9 +29,11 @@ export function DualUnitDialog({ pos }: { pos: PosCounterState }) {
 
   const conv = dualUnitProduct ? getUnitConversion(dualUnitProduct) : null;
 
-  const unitPrice = conv ? (selectedUnit === 'primary' ? conv.wholesalePrice : conv.retailPrice) : 0;
-  const unitLabel = conv ? (selectedUnit === 'primary' ? conv.wholesale : conv.retail) : '';
-  const unitFactor = conv ? (selectedUnit === 'primary' ? conv.rate : 1) : 1;
+  // The base unit or one of the packs (Strip, Box, Carton…)
+  const sellUnit = conv ? conv.units.find((u) => u.key === selectedUnit) || conv.units[0] : null;
+  const unitPrice = sellUnit ? sellUnit.price : 0;
+  const unitLabel = sellUnit ? sellUnit.unit : '';
+  const unitFactor = sellUnit ? sellUnit.factor : 1;
   const totalBaseQty = qty * unitFactor;
   const lineTotal = unitPrice * qty;
 
@@ -41,7 +44,7 @@ export function DualUnitDialog({ pos }: { pos: PosCounterState }) {
 
   const handleConfirm = () => {
     if (!dualUnitProduct || !conv || qty <= 0) return;
-    const ok = addDualUnitToCart(dualUnitProduct, selectedUnit, qty);
+    const ok = addDualUnitToCart(dualUnitProduct, sellUnit ? sellUnit.key : 'secondary', qty);
     if (ok) {
       setDualUnitProduct(null);
     }
@@ -110,7 +113,7 @@ export function DualUnitDialog({ pos }: { pos: PosCounterState }) {
                 Select Selling Unit
               </div>
               <div style={{ fontSize: '12px', color: F.textSecondary }}>
-                Choose wholesale pack or loose piece
+                {conv.units.length > 2 ? 'Choose a pack size or loose piece' : 'Choose wholesale pack or loose piece'}
               </div>
             </div>
           </div>
@@ -152,7 +155,10 @@ export function DualUnitDialog({ pos }: { pos: PosCounterState }) {
             <div style={{ fontSize: '12px', color: F.textSecondary, marginTop: '2px' }}>
               Category: <b>{dualUnitProduct.category || 'General'}</b>
               {availableStock !== null && (
-                <span> &bull; In Stock: <b style={{ color: availableStock <= 0 ? F.accentRed : '#10B981' }}>{availableStock} {conv.retail}</b></span>
+                <span> &bull; In Stock: <b style={{ color: availableStock <= 0 ? F.accentRed : '#10B981' }}>{availableStock} {conv.retail}</b>
+                  {conv.units.length > 2 && availableStock > 0 && (
+                    <span> ({formatPackBreakdown(availableStock, getPackLevels(dualUnitProduct), conv.retail)})</span>
+                  )}</span>
               )}
             </div>
           </div>
@@ -166,113 +172,66 @@ export function DualUnitDialog({ pos }: { pos: PosCounterState }) {
               color: F.textPrimary,
             }}
           >
-            1 {conv.wholesale} = {conv.rate} {conv.retail}
+            {conv.units.length > 2
+              ? conv.units.slice(1).reverse().map((u) => u.unit).concat(conv.retail).join(' → ')
+              : `1 ${conv.wholesale} = ${conv.rate} ${conv.retail}`}
           </div>
         </div>
 
-        {/* 2 Big Unit Selection Option Cards */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-          {/* Card 1: Retail Piece */}
-          <button
-            type="button"
-            onClick={() => setSelectedUnit('secondary')}
-            style={{
-              padding: '14px',
-              borderRadius: '10px',
-              border: `2px solid ${selectedUnit === 'secondary' ? F.accentRed : F.border}`,
-              backgroundColor: selectedUnit === 'secondary' ? (isDark ? 'rgba(229, 25, 55, 0.12)' : '#FFF5F5') : F.bgCard,
-              cursor: 'pointer',
-              textAlign: 'left',
-              display: 'flex',
-              flexDirection: 'column',
-              justifyContent: 'space-between',
-              minHeight: '100px',
-              transition: 'all 0.15s ease',
-              position: 'relative',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', width: '100%' }}>
-              <span
+        {/* Unit selection: the base unit and every pack size */}
+        <div style={{ display: 'grid', gridTemplateColumns: `repeat(${Math.min(conv.units.length, 2)}, 1fr)`, gap: '12px' }}>
+          {conv.units.map((u) => {
+            const active = u.key === sellUnit?.key;
+            const isBase = u.key === 'secondary';
+            return (
+              <button
+                key={u.key}
+                type="button"
+                onClick={() => setSelectedUnit(u.key)}
                 style={{
-                  fontSize: '10px',
-                  fontWeight: 700,
-                  textTransform: 'uppercase',
-                  padding: '2px 6px',
-                  borderRadius: '4px',
-                  backgroundColor: selectedUnit === 'secondary' ? F.accentRed : (isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0'),
-                  color: selectedUnit === 'secondary' ? '#FFF' : F.textSecondary,
-                  letterSpacing: '0.04em',
+                  padding: '14px',
+                  borderRadius: '10px',
+                  border: `2px solid ${active ? F.accentRed : F.border}`,
+                  backgroundColor: active ? (isDark ? 'rgba(229, 25, 55, 0.12)' : '#FFF5F5') : F.bgCard,
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                  minHeight: '100px',
+                  transition: 'all 0.15s ease',
+                  position: 'relative',
                 }}
               >
-                Retail Piece
-              </span>
-              {selectedUnit === 'secondary' && (
-                <CheckmarkCircle20Filled style={{ color: F.accentRed, width: 18, height: 18 }} />
-              )}
-            </div>
-            <div style={{ marginTop: '10px' }}>
-              <div style={{ fontSize: '15px', fontWeight: 700, color: F.textPrimary }}>
-                {conv.retail}
-              </div>
-              <div style={{ fontSize: '11px', color: F.textSecondary, marginTop: '2px' }}>
-                Single loose piece
-              </div>
-            </div>
-            <div style={{ marginTop: '8px', fontSize: '14px', fontWeight: 800, color: selectedUnit === 'secondary' ? F.accentRed : F.textPrimary }}>
-              PKR {conv.retailPrice.toLocaleString()} <span style={{ fontSize: '11px', fontWeight: 500, color: F.textSecondary }}>each</span>
-            </div>
-          </button>
-
-          {/* Card 2: Wholesale Box */}
-          <button
-            type="button"
-            onClick={() => setSelectedUnit('primary')}
-            style={{
-              padding: '14px',
-              borderRadius: '10px',
-              border: `2px solid ${selectedUnit === 'primary' ? F.accentRed : F.border}`,
-              backgroundColor: selectedUnit === 'primary' ? (isDark ? 'rgba(229, 25, 55, 0.12)' : '#FFF5F5') : F.bgCard,
-              cursor: 'pointer',
-              textAlign: 'left',
-              display: 'flex',
-              flexDirection: 'column',
-              justifyContent: 'space-between',
-              minHeight: '100px',
-              transition: 'all 0.15s ease',
-              position: 'relative',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', width: '100%' }}>
-              <span
-                style={{
-                  fontSize: '10px',
-                  fontWeight: 700,
-                  textTransform: 'uppercase',
-                  padding: '2px 6px',
-                  borderRadius: '4px',
-                  backgroundColor: selectedUnit === 'primary' ? F.accentRed : (isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0'),
-                  color: selectedUnit === 'primary' ? '#FFF' : F.textSecondary,
-                  letterSpacing: '0.04em',
-                }}
-              >
-                Wholesale Pack
-              </span>
-              {selectedUnit === 'primary' && (
-                <CheckmarkCircle20Filled style={{ color: F.accentRed, width: 18, height: 18 }} />
-              )}
-            </div>
-            <div style={{ marginTop: '10px' }}>
-              <div style={{ fontSize: '15px', fontWeight: 700, color: F.textPrimary }}>
-                {conv.wholesale}
-              </div>
-              <div style={{ fontSize: '11px', color: F.textSecondary, marginTop: '2px' }}>
-                Pack of {conv.rate} {conv.retail}
-              </div>
-            </div>
-            <div style={{ marginTop: '8px', fontSize: '14px', fontWeight: 800, color: selectedUnit === 'primary' ? F.accentRed : F.textPrimary }}>
-              PKR {conv.wholesalePrice.toLocaleString()} <span style={{ fontSize: '11px', fontWeight: 500, color: F.textSecondary }}>each</span>
-            </div>
-          </button>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', width: '100%' }}>
+                  <span
+                    style={{
+                      fontSize: '10px',
+                      fontWeight: 700,
+                      textTransform: 'uppercase',
+                      padding: '2px 6px',
+                      borderRadius: '4px',
+                      backgroundColor: active ? F.accentRed : (isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0'),
+                      color: active ? '#FFF' : F.textSecondary,
+                      letterSpacing: '0.04em',
+                    }}
+                  >
+                    {isBase ? 'Retail Piece' : conv.units.length > 2 ? 'Pack' : 'Wholesale Pack'}
+                  </span>
+                  {active && <CheckmarkCircle20Filled style={{ color: F.accentRed, width: 18, height: 18 }} />}
+                </div>
+                <div style={{ marginTop: '10px' }}>
+                  <div style={{ fontSize: '15px', fontWeight: 700, color: F.textPrimary }}>{u.unit}</div>
+                  <div style={{ fontSize: '11px', color: F.textSecondary, marginTop: '2px' }}>
+                    {isBase ? 'Single loose piece' : `Pack of ${u.factor} ${conv.retail}`}
+                  </div>
+                </div>
+                <div style={{ marginTop: '8px', fontSize: '14px', fontWeight: 800, color: active ? F.accentRed : F.textPrimary }}>
+                  PKR {u.price.toLocaleString()} <span style={{ fontSize: '11px', fontWeight: 500, color: F.textSecondary }}>each</span>
+                </div>
+              </button>
+            );
+          })}
         </div>
 
         {/* Quantity Controls */}
