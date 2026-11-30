@@ -78,6 +78,8 @@ export interface PosApi {
     triggerDailyCheck: () => Promise<{ executed: boolean; reason?: string; cloudId?: string }>;
   };
   update: PosUpdateApi;
+  /** The computer went to sleep ('suspend') or was locked ('lock-screen'). Returns an unsubscribe. */
+  onSystemLock: (callback: (reason: 'suspend' | 'lock-screen') => void) => () => void;
 }
 
 const posApi: PosApi = {
@@ -111,6 +113,13 @@ const posApi: PosApi = {
     flushSync: (data) => ipcRenderer.invoke('backup:flush-sync', data),
     syncCloud: (filePath) => ipcRenderer.invoke('backup:sync-cloud', filePath),
     triggerDailyCheck: () => ipcRenderer.invoke('backup:trigger-daily-check'),
+  },
+  onSystemLock: (callback) => {
+    const handler = (_: any, reason: any) => callback(reason);
+    ipcRenderer.on('app:system-lock', handler);
+    return () => {
+      ipcRenderer.removeListener('app:system-lock', handler);
+    };
   },
   update: {
     getVersion: () => ipcRenderer.invoke('app:get-version'),

@@ -33,6 +33,8 @@ import { RouteAccessGate, getDefaultAccessibleRoute } from '@/components/RouteAc
 import { FastFoodDashboardView } from '@/features/dashboard/FastFoodDashboardView';
 import { PendingSalesResync } from '@/components/shell/PendingSalesResync';
 import { PurchaseBillModal } from '@/features/inventory/PurchaseBillModal';
+import { StockLockProvider, useStockLock } from '@/features/inventory/StockLockContext';
+import { StockLockDialog, StockLockGate } from '@/features/inventory/StockLockGate';
 import { makeStyles, Spinner, tokens } from '@fluentui/react-components';
 
 import { getOrCreateBrowserHwid, getWebLicenseApiBase } from '@/lib/webLicense';
@@ -147,21 +149,48 @@ function ProtectedShellLayout(): React.JSX.Element {
   }
 
   return (
-    <div className={styles.shellLayout}>
-      <PendingSalesResync />
-      <FluentSidebar />
-      <main className={styles.mainContent}>
-        <Outlet />
-      </main>
+    <StockLockProvider>
+      <div className={styles.shellLayout}>
+        <PendingSalesResync />
+        <FluentSidebar />
+        <main className={styles.mainContent}>
+          <Outlet />
+        </main>
+        <GlobalReceiveDelivery
+          isOpen={isGlobalGrnOpen}
+          vendorId={globalGrnVendorId}
+          onClose={() => {
+            setIsGlobalGrnOpen(false);
+            setGlobalGrnVendorId(undefined);
+          }}
+        />
+      </div>
+    </StockLockProvider>
+  );
+}
+
+/**
+ * Receive delivery (GRN), opened from anywhere (F8 / Alt+G), behind the stock PIN lock. Once
+ * unlocked for this opening, the bill stays mounted under the PIN dialog if the lock comes back,
+ * so nothing typed is lost.
+ */
+function GlobalReceiveDelivery({ isOpen, vendorId, onClose }: { isOpen: boolean; vendorId?: string; onClose: () => void }): React.JSX.Element {
+  const { locked } = useStockLock();
+  const [unlockedOnce, setUnlockedOnce] = useState(false);
+  useEffect(() => {
+    if (!isOpen) setUnlockedOnce(false);
+    else if (!locked) setUnlockedOnce(true);
+  }, [isOpen, locked]);
+  return (
+    <>
       <PurchaseBillModal
-        isOpen={isGlobalGrnOpen}
-        onClose={() => {
-          setIsGlobalGrnOpen(false);
-          setGlobalGrnVendorId(undefined);
-        }}
-        initialVendorId={globalGrnVendorId}
+        isOpen={isOpen && (unlockedOnce || !locked)}
+        obscured={locked}
+        onClose={onClose}
+        initialVendorId={vendorId}
       />
-    </div>
+      <StockLockDialog open={isOpen && locked} onCancel={onClose} />
+    </>
   );
 }
 
@@ -426,8 +455,22 @@ export default function App(): React.JSX.Element {
             >
               <Route index element={<InventoryDashboardView />} />
               <Route path="dashboard" element={<InventoryDashboardView />} />
-              <Route path="stock-in" element={<StockInView />} />
-              <Route path="stock-out" element={<StockOutView />} />
+              <Route
+                path="stock-in"
+                element={
+                  <StockLockGate screen="Stock In">
+                    <StockInView />
+                  </StockLockGate>
+                }
+              />
+              <Route
+                path="stock-out"
+                element={
+                  <StockLockGate screen="Stock Out">
+                    <StockOutView />
+                  </StockLockGate>
+                }
+              />
               <Route path="vendors" element={<VendorsView />} />
               <Route path="ledger" element={<StockLedgerView />} />
             </Route>

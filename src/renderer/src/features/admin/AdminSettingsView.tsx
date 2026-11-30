@@ -149,6 +149,7 @@ const ROLE_OPTIONS = [
 ];
 
 import { useAdminSettingsStyles, useStyles } from './adminSettings.styles';
+import { StockLockSettingsCard } from './StockLockSettingsCard';
 import { readTileSize, writeTileSize, type TileSize } from '@/features/pos/catalog/TileBoard';
 
 export function AdminSettingsView(): React.JSX.Element {
@@ -860,6 +861,9 @@ export function AdminSettingsView(): React.JSX.Element {
           </div>
         </div>
       )}
+
+      {/* Stock In / Stock Out PIN lock (saved on its own, not with Save changes) */}
+      {activeTab === 'staff' && <StockLockSettingsCard />}
 
       {/* ── TAB 2: Store Profile & Receipts ── */}
       {activeTab === 'profile' && (
