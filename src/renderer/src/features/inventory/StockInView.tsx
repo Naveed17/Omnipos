@@ -47,7 +47,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { resolveApiUrl, posApi, round3 } from '@/lib/api';
 import { StockMovement, Product, Category, ProductVariant, PurchaseBill } from '@shared/types';
-import { getPackLevels } from '@shared/packUnits';
+import { getPackLevels, formatPackBreakdown } from '@shared/packUnits';
 import { uid, formatPKR } from '@/lib/utils';
 import { ProductAutocomplete } from '@/components/common/ProductAutocomplete';
 import { TablePageSkeleton } from '@/components/skeletons/PageSkeletons';
@@ -1772,7 +1772,14 @@ export function StockInView(): React.JSX.Element {
                 </div>
               </div>
 
-              {/* 4-stat Stock & Valuation Matrix */}
+              {/* 4-stat Stock & Valuation Matrix (stock in the base unit; a pack line counts its units) */}
+              {(() => {
+                const stockUnit = conversion?.base || selectedProduct.unit || 'PCS';
+                const current = Number(selectedProduct.openingStock ?? 0);
+                const adding = round3(((Number(watchedQty) || 0) + watchedBonus) * (receiveLevel ? receiveLevel.factor : 1));
+                const inPacks = (qty: number) =>
+                  conversion && qty > 0 ? formatPackBreakdown(qty, conversion.levels, stockUnit) : null;
+                return (
               <div className={styles.productDetailGrid}>
                 <div className={styles.detailStatBox}>
                   <span className={styles.detailStatLabel}>Current Inventory</span>
@@ -1782,34 +1789,45 @@ export function StockInView(): React.JSX.Element {
                       (selectedProduct.openingStock ?? 0) <= 0 && styles.detailStatValLow
                     )}
                   >
-                    {selectedProduct.openingStock ?? 0} {selectedProduct.unit || 'PCS'}
+                    {current} {stockUnit}
                   </span>
+                  {inPacks(current) && <span className={styles.detailStatSubtext}>{inPacks(current)}</span>}
                 </div>
 
                 <div className={styles.detailStatBox}>
                   <span className={styles.detailStatLabel}>Stock In Addition</span>
                   <span className={mergeClasses(styles.detailStatVal, styles.detailStatValBlue)}>
-                    +{watchedQty} {selectedProduct.unit || 'PCS'}
+                    +{adding} {stockUnit}
                   </span>
+                  {receiveLevel && (
+                    <span className={styles.detailStatSubtext}>
+                      {(Number(watchedQty) || 0) + watchedBonus} {receiveLevel.unit}
+                    </span>
+                  )}
                 </div>
 
                 <div className={styles.detailStatBox}>
                   <span className={styles.detailStatLabel}>Projected New Stock</span>
                   <span className={mergeClasses(styles.detailStatVal, styles.detailStatValGreen)}>
-                    {(selectedProduct.openingStock ?? 0) + (Number(watchedQty) || 0)} {selectedProduct.unit || 'PCS'}
+                    {round3(current + adding)} {stockUnit}
                   </span>
+                  {inPacks(round3(current + adding)) && (
+                    <span className={styles.detailStatSubtext}>{inPacks(round3(current + adding))}</span>
+                  )}
                 </div>
 
                 <div className={styles.detailStatBox}>
                   <span className={styles.detailStatLabel}>Cost vs Selling</span>
                   <span className={styles.detailStatVal}>
-                    PKR {(watchedPrice || selectedProduct.costPrice || 0).toLocaleString()}{' '}
+                    PKR {(watchedPrice || selectedProduct.costPrice || 0).toLocaleString()}{receiveLevel ? ` / ${receiveLevel.unit}` : ''}{' '}
                     <span className={styles.detailStatSubtext}>
                       / {selectedProduct.price ? `Sale: PKR ${selectedProduct.price.toLocaleString()}` : ''}
                     </span>
                   </span>
                 </div>
               </div>
+                );
+              })()}
 
               {/* Portion Sizes / Variants details & Stock In allocation */}
               {selectedProduct.variants && selectedProduct.variants.length > 0 && (
