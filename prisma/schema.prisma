@@ -38,6 +38,7 @@ model Product {
   secondaryUnit String?        // retail / base unit, e.g. "Piece"
   conversionRate Float?        // base units per wholesale unit, e.g. 24
   secondaryPrice Float?
+  packUnits    String?         // JSON PackUnit[]: pack levels above the base unit, e.g. [{"unit":"STRIP","qtyInBase":10}]
   genericName  String?         // Formula / Generic / Salt name (Pharmacy)
   createdAt    DateTime        @default(now())
   updatedAt    DateTime        @updatedAt

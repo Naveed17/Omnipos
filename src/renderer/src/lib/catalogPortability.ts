@@ -1,5 +1,24 @@
 import type { Category, Product } from '@shared/types';
 import { decodeProductVariants } from './variants';
+import { parsePackUnits, type PackUnit } from '@shared/packUnits';
+
+/** Pack levels as one CSV cell: "STRIP=10;BOX=100@450;CARTON=1000" (base units each, optional @price). */
+function formatPackUnitsCell(raw: unknown): string {
+  return parsePackUnits(raw)
+    .map((u) => `${u.unit}=${u.qtyInBase}${u.price ? `@${u.price}` : ''}`)
+    .join(';');
+}
+
+function parsePackUnitsCell(cell: string): PackUnit[] {
+  if (!cell.trim()) return [];
+  return parsePackUnits(
+    cell.split(';').map((part) => {
+      const [unit, rest = ''] = part.split('=');
+      const [qty, price] = rest.split('@');
+      return { unit, qtyInBase: Number(qty), price: price !== undefined ? Number(price) : undefined };
+    }),
+  );
+}
 
 export interface CatalogPack {
   version: 1;
@@ -61,6 +80,7 @@ export function exportCatalogToJson(
       secondaryUnit: p.secondaryUnit || undefined,
       conversionRate: p.conversionRate ?? undefined,
       secondaryPrice: p.secondaryPrice ?? undefined,
+      packUnits: parsePackUnits(p.packUnits).length ? parsePackUnits(p.packUnits) : undefined,
       pricingType: p.pricingType || undefined,
       variants: p.variants || undefined,
       prepTime: p.prepTime ?? undefined,
@@ -112,6 +132,7 @@ const CSV_HEADERS = [
   'Secondary Unit',
   'Conversion Rate',
   'Secondary Price',
+  'Pack Units',
   'Description',
 ];
 
@@ -141,6 +162,7 @@ export function exportCatalogToCsv(products: Product[], scopeLabel = 'all'): voi
         p.secondaryUnit || '',
         p.conversionRate ?? '',
         p.secondaryPrice ?? '',
+        formatPackUnitsCell(p.packUnits),
         p.description || '',
       ]
         .map(csvEscape)
@@ -331,6 +353,7 @@ export async function parseCatalogFile(file: File): Promise<{
     const secondaryUnit = pick(r, 'secondaryunit') || undefined;
     const conversionRate = numOrUndef(pick(r, 'conversionrate'));
     const secondaryPrice = numOrUndef(pick(r, 'secondaryprice'));
+    const packUnits = parsePackUnitsCell(pick(r, 'packunits', 'packs', 'packsizes'));
     const description = pick(r, 'description', 'desc', 'notes') || undefined;
 
     products.push({
@@ -350,6 +373,7 @@ export async function parseCatalogFile(file: File): Promise<{
       secondaryUnit,
       conversionRate,
       secondaryPrice,
+      ...(packUnits.length ? { packUnits } : {}),
       description,
       isAvailable: true,
     });

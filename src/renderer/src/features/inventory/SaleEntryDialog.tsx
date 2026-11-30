@@ -32,7 +32,8 @@ interface SaleLine {
   name: string;
   quantity: number | '';
   unitPrice: number | '';
-  unit: 'base' | 'wholesale';
+  /** 'base', or the key of a pack unit from getUnitConversion().units ('primary', 'pack:BOX'…) */
+  unit: string;
 }
 
 const useStyles = makeStyles({
@@ -97,10 +98,11 @@ export function SaleEntryDialog({ isOpen, onClose }: Props): React.JSX.Element {
   );
   const byId = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
 
-  const priceFor = (p: Product, unit: 'base' | 'wholesale') => {
+  const priceFor = (p: Product, unit: string) => {
     const conv = getUnitConversion(p);
     if (!conv) return Number(p.price) || 0;
-    return unit === 'wholesale' ? conv.wholesalePrice : conv.retailPrice;
+    const pack = unit !== 'base' ? conv.units.find((u) => u.key === unit && u.factor > 1) : undefined;
+    return pack ? pack.price : conv.retailPrice;
   };
 
   const addProduct = (p: Product) => {
@@ -143,16 +145,16 @@ export function SaleEntryDialog({ isOpen, onClose }: Props): React.JSX.Element {
     const cartLines: CartLine[] = lines.map((l) => {
       const p = byId.get(l.productId)!;
       const conv = getUnitConversion(p);
-      const wholesale = l.unit === 'wholesale' && !!conv;
+      const pack = conv && l.unit !== 'base' ? conv.units.find((u) => u.key === l.unit && u.factor > 1) : undefined;
       const line: CartLine = {
         productId: l.productId,
         name: l.name,
         unitPrice: Number(l.unitPrice),
         quantity: round3(Number(l.quantity)),
         costPrice: p?.costPrice,
-        unitLabel: wholesale ? conv!.wholesale : conv ? conv.retail : p?.unit,
-        ...(conv ? { selectedUnit: wholesale ? 'primary' : 'secondary' } : {}),
-        ...(wholesale ? { variantLabel: conv!.wholesale, unitFactor: conv!.rate } : {}),
+        unitLabel: pack ? pack.unit : conv ? conv.retail : p?.unit,
+        ...(conv ? { selectedUnit: pack ? pack.key : 'secondary' } : {}),
+        ...(pack ? { variantLabel: pack.unit, unitFactor: pack.factor } : {}),
       };
       need.set(l.productId, (need.get(l.productId) || 0) + cartLineBaseQty(line));
       return line;
@@ -333,14 +335,16 @@ export function SaleEntryDialog({ isOpen, onClose }: Props): React.JSX.Element {
                                 aria-label={`Unit for ${l.name}`}
                                 value={l.unit}
                                 onChange={(e) => {
-                                  const unit = e.target.value as 'base' | 'wholesale';
+                                  const unit = e.target.value;
                                   patch(l.key, { unit, unitPrice: priceFor(p!, unit) });
                                 }}
                               >
                                 <option value="base">{conv.retail}</option>
-                                <option value="wholesale">
-                                  {conv.wholesale} (×{conv.rate})
-                                </option>
+                                {conv.units.slice(1).map((u) => (
+                                  <option key={u.key} value={u.key}>
+                                    {u.unit} (×{u.factor})
+                                  </option>
+                                ))}
                               </select>
                             ) : (
                               p?.unit || 'PCS'

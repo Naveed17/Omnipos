@@ -12,6 +12,8 @@
  *   cost back out of COGS. Nothing is estimated: lines with no cost at all are reported as such.
  */
 
+import { unitFactorFor } from './packUnits';
+
 export interface ReportOrderLine {
   productId?: string | null;
   name: string;
@@ -53,6 +55,8 @@ export interface ReportProduct {
   name?: string;
   costPrice?: number | null;
   conversionRate?: number | null;
+  primaryUnit?: string | null;
+  packUnits?: unknown;
 }
 
 export interface ReportMovement {
@@ -106,10 +110,12 @@ export function isSettledSale(stage: string | null | undefined): boolean {
   return !stage || stage === 'paid' || stage === 'refunded';
 }
 
-/** Base (stock) units per 1 quantity of a line: a wholesale-unit line counts its conversion rate. */
-export function lineUnitFactor(line: Pick<ReportOrderLine, 'selectedUnit'>, product?: Pick<ReportProduct, 'conversionRate'> | null): number {
-  const rate = Number(product?.conversionRate || 0);
-  return line.selectedUnit === 'primary' && rate > 1 ? rate : 1;
+/** Base (stock) units per 1 quantity of a line: a pack-unit line (Carton, Box…) counts the units it holds. */
+export function lineUnitFactor(
+  line: Pick<ReportOrderLine, 'selectedUnit'>,
+  product?: Pick<ReportProduct, 'conversionRate' | 'primaryUnit' | 'packUnits'> | null,
+): number {
+  return unitFactorFor(line.selectedUnit, product);
 }
 
 function parseItems(items: unknown): any[] {

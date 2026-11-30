@@ -22,7 +22,7 @@ export function printGrn(bill: PurchaseBill): boolean {
   const lines = Array.isArray(bill.lines) ? bill.lines : [];
   const rows = lines
     .map((l, i) => {
-      const unit = l.unitMode === 'wholesale' ? ' (box)' : '';
+      const unit = l.unitName ? ` (${l.unitName.toLowerCase()})` : l.unitMode && l.unitMode !== 'base' ? ' (box)' : '';
       return `<tr>
         <td class="c">${i + 1}</td>
         <td>${esc(l.productName)}${l.variantLabel ? ` <span class="muted">(${esc(l.variantLabel)})</span>` : ''}</td>

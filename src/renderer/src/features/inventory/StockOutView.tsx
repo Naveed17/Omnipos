@@ -38,6 +38,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { resolveApiUrl, posApi, round3 } from '@/lib/api';
 import { StockMovement, Product, Category } from '@shared/types';
+import { getPackLevels } from '@shared/packUnits';
 import { uid, formatPKR } from '@/lib/utils';
 import { ProductAutocomplete } from '@/components/common/ProductAutocomplete';
 import { TablePageSkeleton } from '@/components/skeletons/PageSkeletons';
@@ -77,7 +78,8 @@ const stockOutSchema = z.object({
   unitCost: z.coerce.number().min(0, 'Unit cost cannot be negative').optional(),
   note: z.string().optional(),
   vendorName: z.string().optional(),
-  deductUnit: z.enum(['base', 'wholesale']).optional(),
+  // 'base' (stock unit) or a pack level key from getPackLevels ('primary', 'pack:BOX'…)
+  deductUnit: z.string().optional(),
   returnReason: z.string().optional(),
   batchNumber: z.string().optional(),
 });
@@ -200,12 +202,19 @@ export function StockOutView(): React.JSX.Element {
   const editTotalLossValue = editWatchedQty * editWatchedCost;
 
   // Mutation to Save Stock Out Entry: Offline-First
-  /** Wholesale ↔ base unit conversion of a product (e.g. 1 Carton = 24 Pieces), when it has one. */
-  const getConversion = (productId?: string) => {
+  /** Pack levels of a product (e.g. Carton / Box / Strip over Tablet), when it has any. */
+  const getPackOptions = (productId?: string) => {
     const p = allProducts.find((x) => x.id === productId);
-    const rate = Number(p?.conversionRate || 0);
-    if (!p || !p.primaryUnit || rate <= 1) return null;
-    return { rate, wholesale: p.primaryUnit, base: p.secondaryUnit || p.unit || 'PCS' };
+    const levels = getPackLevels(p);
+    if (!p || !levels.length) return null;
+    return { levels, base: p.secondaryUnit || p.unit || 'PCS' };
+  };
+  /** Conversion for the chosen deduct unit (e.g. 1 Box = 100 Tablets), or null for the base unit. */
+  const getConversion = (productId?: string, unitKey?: string) => {
+    const opts = getPackOptions(productId);
+    const level = opts && unitKey && unitKey !== 'base' ? opts.levels.find((l) => l.key === unitKey) : undefined;
+    if (!opts || !level) return null;
+    return { rate: level.factor, wholesale: level.unit, base: opts.base };
   };
 
   /** Current tracked stock for a product, or null when the product does not track stock. */
@@ -219,7 +228,7 @@ export function StockOutView(): React.JSX.Element {
 
   const saveMutation = useMutation({
     mutationFn: async (data: StockOutFormData) => {
-      const conv = data.deductUnit === 'wholesale' ? getConversion(data.selectedProductId) : null;
+      const conv = getConversion(data.selectedProductId, data.deductUnit);
       const baseQty = round3(data.quantity * (conv ? conv.rate : 1));
       // unit cost is entered per the chosen unit; store it per base unit
       const typedBaseCost = conv && data.unitCost ? round3(Number(data.unitCost) / conv.rate) : data.unitCost;
@@ -697,8 +706,8 @@ export function StockOutView(): React.JSX.Element {
                 name="quantity"
                 render={({ field }) => (
                   <CustomInput
-                    label={getConversion(form.watch('selectedProductId')) && form.watch('deductUnit') === 'wholesale'
-                      ? `QTY (${getConversion(form.watch('selectedProductId'))!.wholesale}) *`
+                    label={getConversion(form.watch('selectedProductId'), form.watch('deductUnit'))
+                      ? `QTY (${getConversion(form.watch('selectedProductId'), form.watch('deductUnit'))!.wholesale}) *`
                       : 'QTY TO DEDUCT *'}
                     required
                     type="number"
@@ -721,8 +730,8 @@ export function StockOutView(): React.JSX.Element {
                     label={
                       !reasonInfo(form.watch('reason')).vendor
                         ? 'AVERAGE COST (PKR)'
-                        : form.watch('deductUnit') === 'wholesale' && getConversion(form.watch('selectedProductId'))
-                          ? `RETURN RATE / ${getConversion(form.watch('selectedProductId'))!.wholesale.toUpperCase()} (PKR)`
+                        : getConversion(form.watch('selectedProductId'), form.watch('deductUnit'))
+                          ? `RETURN RATE / ${getConversion(form.watch('selectedProductId'), form.watch('deductUnit'))!.wholesale.toUpperCase()} (PKR)`
                           : 'RETURN RATE (PKR)'
                     }
                     title={!reasonInfo(form.watch('reason')).vendor ? 'Losses are valued at the stock\'s average cost' : undefined}
@@ -858,8 +867,9 @@ export function StockOutView(): React.JSX.Element {
 
           {/* Deduct in wholesale or base unit (only for products with a conversion) */}
           {(() => {
-            const conv = getConversion(form.watch('selectedProductId'));
-            if (!conv) return null;
+            const opts = getPackOptions(form.watch('selectedProductId'));
+            if (!opts) return null;
+            const conv = getConversion(form.watch('selectedProductId'), form.watch('deductUnit'));
             return (
               <div style={{ maxWidth: 320, marginTop: 12 }}>
                 <Controller
@@ -870,14 +880,17 @@ export function StockOutView(): React.JSX.Element {
                       label="DEDUCT IN"
                       value={field.value || 'base'}
                       options={[
-                        { value: 'base', label: `${conv.base} (stock unit)` },
-                        { value: 'wholesale', label: `${conv.wholesale} (1 = ${conv.rate} ${conv.base})` },
+                        { value: 'base', label: `${opts.base} (stock unit)` },
+                        ...opts.levels
+                          .slice()
+                          .reverse()
+                          .map((l) => ({ value: l.key, label: `${l.unit} (1 = ${l.factor} ${opts.base})` })),
                       ]}
                       onChange={(val) => field.onChange(val || 'base')}
                     />
                   )}
                 />
-                {form.watch('deductUnit') === 'wholesale' && (
+                {conv && (
                   <span className={styles.fieldLabel} style={{ display: 'block', marginTop: 4 }}>
                     = {round3((Number(form.watch('quantity')) || 0) * conv.rate)} {conv.base} out of stock
                   </span>

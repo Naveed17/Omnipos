@@ -47,6 +47,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { resolveApiUrl, posApi, round3 } from '@/lib/api';
 import { StockMovement, Product, Category, ProductVariant, PurchaseBill } from '@shared/types';
+import { getPackLevels, formatPackBreakdown } from '@shared/packUnits';
 import { uid, formatPKR } from '@/lib/utils';
 import { ProductAutocomplete } from '@/components/common/ProductAutocomplete';
 import { TablePageSkeleton } from '@/components/skeletons/PageSkeletons';
@@ -90,7 +91,8 @@ const stockInSchema = z.object({
   quantity: z.coerce.number().positive('Qty must be more than 0'),
   unitPrice: z.coerce.number().min(0, 'Unit price cannot be negative'),
   discountPercent: z.coerce.number().min(0, 'Discount cannot be negative').max(100, 'Discount cannot exceed 100%').optional(),
-  receiveUnit: z.enum(['base', 'wholesale']).optional(),
+  // 'base' (stock unit) or a pack level key from getPackLevels ('primary', 'pack:BOX'…)
+  receiveUnit: z.string().optional(),
   batchNumber: z.string().optional(),
   expiryDate: z.string().optional(),
   /** The supplier's own bill / invoice number, for matching their statement */
@@ -571,18 +573,20 @@ export function StockInView(): React.JSX.Element {
     return null;
   }, [watchedProductId, watchedProductName, allProducts]);
 
-  // Wholesale ↔ base unit conversion for the selected product (e.g. 1 Carton = 24 Pieces)
+  // Pack levels ↔ base unit for the selected product (e.g. 1 Carton = 10 Box = 100 Strip = 1000 Tablet)
   const conversion = React.useMemo(() => {
-    const rate = Number(selectedProduct?.conversionRate || 0);
-    if (!selectedProduct || !selectedProduct.primaryUnit || rate <= 1) return null;
+    if (!selectedProduct) return null;
     if (selectedProduct.variants && selectedProduct.variants.length > 0) return null;
+    const levels = getPackLevels(selectedProduct);
+    if (!levels.length) return null;
     return {
-      rate,
-      wholesale: selectedProduct.primaryUnit,
+      levels,
       base: selectedProduct.secondaryUnit || selectedProduct.unit || 'PCS',
     };
   }, [selectedProduct]);
   const watchedReceiveUnit = form.watch('receiveUnit') || 'base';
+  // The pack level the line is received in (null = base unit)
+  const receiveLevel = conversion ? conversion.levels.find((l) => l.key === watchedReceiveUnit) || null : null;
 
   // Per-size / variant allocation state for stock receiving
   const [variantStockInQty, setVariantStockInQty] = useState<Record<string, number>>({});
@@ -682,7 +686,8 @@ export function StockInView(): React.JSX.Element {
 
       // Wholesale receiving (e.g. Cartons) is stored in the base unit (e.g. Pieces).
       // Bonus units come in with the paid ones and lower the cost of every unit.
-      const unitFactor = data.receiveUnit === 'wholesale' && conversion ? conversion.rate : 1;
+      const level = conversion ? conversion.levels.find((l) => l.key === data.receiveUnit) : undefined;
+      const unitFactor = level ? level.factor : 1;
       const bonus = Math.max(0, Number(data.bonusQty) || 0);
       const baseQty = round3((data.quantity + bonus) * unitFactor);
 
@@ -691,7 +696,7 @@ export function StockInView(): React.JSX.Element {
         data.discountPercent && data.discountPercent > 0 ? `Discount: ${data.discountPercent}% (-PKR ${discAmt.toLocaleString()})` : null,
         data.discountPercent && data.discountPercent > 0 ? `Gross: PKR ${unitCost.toLocaleString()}/unit` : null,
         bonus > 0 ? `Bonus: +${bonus} free (paid ${data.quantity})` : null,
-        unitFactor > 1 && conversion ? `Received: ${data.quantity + bonus} ${conversion.wholesale} × ${conversion.rate} = ${baseQty} ${conversion.base}` : null,
+        level && conversion ? `Received: ${data.quantity + bonus} ${level.unit} × ${level.factor} = ${baseQty} ${conversion.base}` : null,
         variantSummary ? `Sizes: ${variantSummary}` : null,
         `Line Total: PKR ${calcTotal.toLocaleString()}`,
         data.invoiceDate ? `Invoice date: ${data.invoiceDate}` : null,
@@ -1767,7 +1772,14 @@ export function StockInView(): React.JSX.Element {
                 </div>
               </div>
 
-              {/* 4-stat Stock & Valuation Matrix */}
+              {/* 4-stat Stock & Valuation Matrix (stock in the base unit; a pack line counts its units) */}
+              {(() => {
+                const stockUnit = conversion?.base || selectedProduct.unit || 'PCS';
+                const current = Number(selectedProduct.openingStock ?? 0);
+                const adding = round3(((Number(watchedQty) || 0) + watchedBonus) * (receiveLevel ? receiveLevel.factor : 1));
+                const inPacks = (qty: number) =>
+                  conversion && qty > 0 ? formatPackBreakdown(qty, conversion.levels, stockUnit) : null;
+                return (
               <div className={styles.productDetailGrid}>
                 <div className={styles.detailStatBox}>
                   <span className={styles.detailStatLabel}>Current Inventory</span>
@@ -1777,34 +1789,45 @@ export function StockInView(): React.JSX.Element {
                       (selectedProduct.openingStock ?? 0) <= 0 && styles.detailStatValLow
                     )}
                   >
-                    {selectedProduct.openingStock ?? 0} {selectedProduct.unit || 'PCS'}
+                    {current} {stockUnit}
                   </span>
+                  {inPacks(current) && <span className={styles.detailStatSubtext}>{inPacks(current)}</span>}
                 </div>
 
                 <div className={styles.detailStatBox}>
                   <span className={styles.detailStatLabel}>Stock In Addition</span>
                   <span className={mergeClasses(styles.detailStatVal, styles.detailStatValBlue)}>
-                    +{watchedQty} {selectedProduct.unit || 'PCS'}
+                    +{adding} {stockUnit}
                   </span>
+                  {receiveLevel && (
+                    <span className={styles.detailStatSubtext}>
+                      {(Number(watchedQty) || 0) + watchedBonus} {receiveLevel.unit}
+                    </span>
+                  )}
                 </div>
 
                 <div className={styles.detailStatBox}>
                   <span className={styles.detailStatLabel}>Projected New Stock</span>
                   <span className={mergeClasses(styles.detailStatVal, styles.detailStatValGreen)}>
-                    {(selectedProduct.openingStock ?? 0) + (Number(watchedQty) || 0)} {selectedProduct.unit || 'PCS'}
+                    {round3(current + adding)} {stockUnit}
                   </span>
+                  {inPacks(round3(current + adding)) && (
+                    <span className={styles.detailStatSubtext}>{inPacks(round3(current + adding))}</span>
+                  )}
                 </div>
 
                 <div className={styles.detailStatBox}>
                   <span className={styles.detailStatLabel}>Cost vs Selling</span>
                   <span className={styles.detailStatVal}>
-                    PKR {(watchedPrice || selectedProduct.costPrice || 0).toLocaleString()}{' '}
+                    PKR {(watchedPrice || selectedProduct.costPrice || 0).toLocaleString()}{receiveLevel ? ` / ${receiveLevel.unit}` : ''}{' '}
                     <span className={styles.detailStatSubtext}>
                       / {selectedProduct.price ? `Sale: PKR ${selectedProduct.price.toLocaleString()}` : ''}
                     </span>
                   </span>
                 </div>
               </div>
+                );
+              })()}
 
               {/* Portion Sizes / Variants details & Stock In allocation */}
               {selectedProduct.variants && selectedProduct.variants.length > 0 && (
@@ -1916,7 +1939,7 @@ export function StockInView(): React.JSX.Element {
               name="quantity"
               render={({ field }) => (
                 <CustomInput
-                  label={conversion && watchedReceiveUnit === 'wholesale' ? `Qty (${conversion.wholesale})` : 'Qty'}
+                  label={receiveLevel ? `Qty (${receiveLevel.unit})` : 'Qty'}
                   required
                   type="number"
                   step="any"
@@ -1945,7 +1968,7 @@ export function StockInView(): React.JSX.Element {
               name="unitPrice"
               render={({ field }) => (
                 <CustomInput
-                  label={conversion && watchedReceiveUnit === 'wholesale' ? `Cost / ${conversion.wholesale} (PKR)` : 'Cost per unit (PKR)'}
+                  label={receiveLevel ? `Cost / ${receiveLevel.unit} (PKR)` : 'Cost per unit (PKR)'}
                   required
                   type="number"
                   step="any"
@@ -1987,15 +2010,18 @@ export function StockInView(): React.JSX.Element {
                       value={field.value || 'base'}
                       options={[
                         { value: 'base', label: `${conversion.base} (stock unit)` },
-                        { value: 'wholesale', label: `${conversion.wholesale} (1 = ${conversion.rate} ${conversion.base})` },
+                        ...conversion.levels
+                          .slice()
+                          .reverse()
+                          .map((l) => ({ value: l.key, label: `${l.unit} (1 = ${l.factor} ${conversion.base})` })),
                       ]}
                       onChange={(val) => field.onChange(val || 'base')}
                     />
                   )}
                 />
-                {watchedReceiveUnit === 'wholesale' && (
+                {receiveLevel && (
                   <span className={styles.fieldHint}>
-                    = {round3(((watchedQty || 0) + watchedBonus) * conversion.rate)} {conversion.base} into stock
+                    = {round3(((watchedQty || 0) + watchedBonus) * receiveLevel.factor)} {conversion.base} into stock
                   </span>
                 )}
               </div>
@@ -2077,7 +2103,7 @@ export function StockInView(): React.JSX.Element {
 
           {/* ── Summary & save ── */}
           {(() => {
-            const factor = conversion && watchedReceiveUnit === 'wholesale' ? conversion.rate : 1;
+            const factor = receiveLevel ? receiveLevel.factor : 1;
             const units = (watchedQty + watchedBonus) * factor;
             const costPerUnit = units > 0 && lineTotal > 0 ? Math.round((lineTotal / units) * 100) / 100 : 0;
             const sale = watchedNewPrice > 0 ? watchedNewPrice : Number(selectedProduct?.price || 0);

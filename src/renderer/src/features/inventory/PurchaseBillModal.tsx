@@ -29,6 +29,7 @@ import {
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { posApi, round3 } from '@/lib/api';
 import { Product, PurchaseBill, PurchaseBillLine, StockMovement, ProductVariant } from '@shared/types';
+import { getPackLevels, type PackLevel } from '@shared/packUnits';
 import { uid, formatPKR, nowISO } from '@/lib/utils';
 import { CustomInput, CustomSelect } from '@/components/ui';
 import { CustomDateField } from '@/components/ui/CustomDateField';
@@ -635,9 +636,15 @@ export function PurchaseBillModal({ isOpen, onClose, onSuccess, initialVendorId 
   };
 
   /** Base units per entered unit for a line (1, or the carton/box conversion rate). */
+  /** Pack level a line is received in ('wholesale' on older bills = the largest pack), or null for the base unit */
+  const linePackLevel = (line: PurchaseBillLine, prod?: Product): PackLevel | null => {
+    if (!prod || !line.unitMode || line.unitMode === 'base') return null;
+    const levels = getPackLevels(prod);
+    if (line.unitMode === 'wholesale') return levels[0] || null;
+    return levels.find((l) => l.key === line.unitMode) || null;
+  };
   const lineConversionRate = (line: PurchaseBillLine, prod?: Product): number => {
-    const rate = Number(prod?.conversionRate || 0);
-    return line.unitMode === 'wholesale' && prod?.primaryUnit && rate > 1 ? rate : 1;
+    return linePackLevel(line, prod)?.factor ?? 1;
   };
 
   // Save Purchase Bill Handler
@@ -794,8 +801,8 @@ export function PurchaseBillModal({ isOpen, onClose, onSuccess, initialVendorId 
           vendorName: activeVendorName,
           note:
             [
-              rate > 1 && prod?.primaryUnit
-                ? `Received: ${Number(line.quantity) + bonus} ${prod.primaryUnit} × ${rate} = ${baseQty} ${prod.secondaryUnit || prod.unit || 'PCS'}`
+              rate > 1 && prod
+                ? `Received: ${Number(line.quantity) + bonus} ${linePackLevel(line, prod)?.unit || prod.primaryUnit} × ${rate} = ${baseQty} ${prod.secondaryUnit || prod.unit || 'PCS'}`
                 : null,
               bonus > 0 ? `Bonus: +${bonus} free (paid ${line.quantity})` : null,
             ]
@@ -1114,8 +1121,9 @@ export function PurchaseBillModal({ isOpen, onClose, onSuccess, initialVendorId 
                         <td style={{ padding: '8px 6px', verticalAlign: 'top' }}>
                           {(() => {
                             const prod = line.productId ? products.find((x) => x.id === line.productId) : undefined;
-                            const rate = Number(prod?.conversionRate || 0);
-                            const hasDual = !!(prod?.primaryUnit && rate > 1 && !line.variantLabel);
+                            const levels = prod && !line.variantLabel ? getPackLevels(prod) : [];
+                            const hasDual = levels.length > 0;
+                            const current = linePackLevel(line, prod);
                             const base = prod?.secondaryUnit || prod?.unit || 'PCS';
                             return (
                               <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'nowrap' }}>
@@ -1135,8 +1143,11 @@ export function PurchaseBillModal({ isOpen, onClose, onSuccess, initialVendorId 
                                 {hasDual && prod && (
                                   <select
                                     aria-label="Quantity unit"
-                                    value={line.unitMode || 'base'}
-                                    onChange={(e) => updateLine(idx, { unitMode: e.target.value as 'base' | 'wholesale' })}
+                                    value={current ? current.key : 'base'}
+                                    onChange={(e) => {
+                                      const lvl = levels.find((l) => l.key === e.target.value);
+                                      updateLine(idx, { unitMode: lvl ? lvl.key : 'base', unitName: lvl ? lvl.unit : undefined });
+                                    }}
                                     className={styles.tableInput}
                                     style={{
                                       flex: 1,
@@ -1146,9 +1157,14 @@ export function PurchaseBillModal({ isOpen, onClose, onSuccess, initialVendorId 
                                     }}
                                   >
                                     <option value="base">{base}</option>
-                                    <option value="wholesale">
-                                      {prod.primaryUnit} (×{rate})
-                                    </option>
+                                    {levels
+                                      .slice()
+                                      .reverse()
+                                      .map((l) => (
+                                        <option key={l.key} value={l.key}>
+                                          {l.unit} (×{l.factor})
+                                        </option>
+                                      ))}
                                   </select>
                                 )}
                               </div>

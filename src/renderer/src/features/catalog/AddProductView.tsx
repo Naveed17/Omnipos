@@ -57,6 +57,7 @@ import { UNIT_OPTIONS } from '@/lib/units';
 import { useLicense } from '@/features/auth/LicenseModulesContext';
 import { CustomInput, CustomSelect } from '@/components/ui';
 import { ProductAutocomplete } from '@/components/common/ProductAutocomplete';
+import { PackLevelsEditor, PackRow, packRowsFromProduct, validatePackRows, packFieldsToSave } from './PackLevelsEditor';
 import {
   CategoryUnitsVariantsPicker,
   getDefaultCategoryUnitsAndSizes,
@@ -635,6 +636,8 @@ export function AddProductView(): React.JSX.Element {
 
   const [pricingType, setPricingType] = useState<string>('fixed');
   const [variants, setVariants] = useState<ProductVariant[]>([]);
+  // Pack levels above the base unit (Strip, Box, Carton…), smallest first
+  const [packRows, setPackRows] = useState<PackRow[]>([]);
   const [hasVariants, setHasVariants] = useState(false);
 
   // Dedicated size pricing states for Fast Food reference designs
@@ -2117,6 +2120,7 @@ export function AddProductView(): React.JSX.Element {
       mfgDate: ep.mfgDate || '',
       expiryDate: ep.expiryDate || '',
     });
+    setPackRows(packRowsFromProduct(ep));
 
     if (ep.imageUrl || ep.imageBase64) {
       setImagePreview(ep.imageBase64 || ep.imageUrl || null);
@@ -2269,9 +2273,9 @@ export function AddProductView(): React.JSX.Element {
         imageUrl: imagePreview || data.imageUrl || undefined,
         imageBase64: imagePreview && imagePreview.startsWith('data:') ? imagePreview : (editingProductData?.imageBase64 || undefined),
         description: combinedNotes || undefined,
-        primaryUnit: data.primaryUnit?.trim() || undefined,
         secondaryUnit: data.secondaryUnit?.trim() || undefined,
-        conversionRate: data.conversionRate ? Number(data.conversionRate) : undefined,
+        // Pack levels; a single level stays in the wholesale-unit fields as before
+        ...packFieldsToSave(packRows),
         secondaryPrice: data.secondaryPrice !== undefined ? Number(data.secondaryPrice) : undefined,
         genericName: data.genericName?.trim() || undefined,
         trackBatchExpiry: businessProfiles.includes('pharmacy') || detectedProfile === 'pharmacy',
@@ -2324,6 +2328,7 @@ export function AddProductView(): React.JSX.Element {
           imageUrl: '',
           description: '',
         });
+        setPackRows([]);
         setImagePreview('');
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
@@ -2474,9 +2479,10 @@ export function AddProductView(): React.JSX.Element {
       notifyWarning('Enter the purchase cost for the opening stock: it is what the stock is worth.');
       return;
     }
-    // A wholesale unit must hold more than one retail unit
-    if (data.primaryUnit?.trim() && !(Number(data.conversionRate) > 1)) {
-      notifyWarning(`Enter how many ${data.secondaryUnit || data.unit || 'pieces'} are in one ${data.primaryUnit} (more than 1).`);
+    // Every pack level needs a name and must hold more than one of the next smaller unit
+    const packProblem = validatePackRows(packRows, data.secondaryUnit?.trim() || data.unit || 'PCS');
+    if (packProblem) {
+      notifyWarning(packProblem);
       return;
     }
     // Same name in the same department: usually a mistake
@@ -4833,53 +4839,26 @@ export function AddProductView(): React.JSX.Element {
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
                 <Boxes size={18} color="#0078D4" />
                 <span style={{ fontWeight: 600, fontSize: '14px', color: tokens.colorNeutralForeground1 }}>
-                  Dual Units / Unit Conversion (Wholesale vs Retail)
+                  Pack Sizes / Unit Conversion
                 </span>
                 <span style={{ fontSize: '11px', backgroundColor: tokens.colorPaletteBlueBackground2, color: tokens.colorPaletteBlueForeground2, padding: '2px 8px', borderRadius: '8px', fontWeight: 600 }}>
-                  Box ➔ Pieces
+                  Carton ➔ Box ➔ Strip ➔ Tablet
                 </span>
               </div>
               <Caption1 style={{ color: tokens.colorNeutralForeground2, display: 'block', marginBottom: '14px' }}>
-                Configure wholesale packaging (e.g. Box, Carton, Dozen) and auto-conversion to retail selling pieces.
+                Stock is kept in the retail (base) unit. Add each pack size it comes in, smallest first, so it can be received and sold in any of them.
               </Caption1>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '12px' }}>
                 <Controller
                   control={productForm.control}
-                  name="primaryUnit"
-                  render={({ field }) => (
-                    <CustomInput
-                      label="Wholesale Unit"
-                      placeholder="e.g. BOX, CARTON"
-                      value={field.value || ''}
-                      onChange={field.onChange}
-                    />
-                  )}
-                />
-
-                <Controller
-                  control={productForm.control}
                   name="secondaryUnit"
                   render={({ field }) => (
                     <CustomInput
-                      label="Retail Unit"
-                      placeholder="e.g. PCS, PIECES"
+                      label="Retail (Base) Unit"
+                      placeholder={`e.g. TABLET (default ${watchedUnit || 'PCS'})`}
                       value={field.value || ''}
                       onChange={field.onChange}
-                    />
-                  )}
-                />
-
-                <Controller
-                  control={productForm.control}
-                  name="conversionRate"
-                  render={({ field }) => (
-                    <CustomInput
-                      label="Conversion Rate"
-                      type="number"
-                      placeholder="e.g. 12 (1 Box = 12 Pcs)"
-                      value={field.value !== undefined ? String(field.value) : ''}
-                      onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
                     />
                   )}
                 />
@@ -4898,6 +4877,17 @@ export function AddProductView(): React.JSX.Element {
                   )}
                 />
               </div>
+
+              <PackLevelsEditor
+                rows={packRows}
+                onChange={setPackRows}
+                baseUnit={productForm.watch('secondaryUnit')?.trim() || watchedUnit || 'PCS'}
+                basePrice={(() => {
+                  const sec = Number(productForm.watch('secondaryPrice')) || 0;
+                  const sell = Number(watchedPrice) || 0;
+                  return sec > 0 ? (sell > 0 ? Math.min(sec, sell) : sec) : sell;
+                })()}
+              />
             </div>
           </div>
 
