@@ -37,7 +37,21 @@ jobs:
 
       - run: npm run typecheck
 
-      - name: Build and publish installer
-        run: npm run dist:publish
+      # Build only. electron-builder's own publishing uploads files in parallel
+      # and can create two releases for one tag, which breaks the download
+      # links electron-updater uses, so we upload with gh in one step instead.
+      - name: Build installer
+        run: npm run build && npx electron-builder --win --publish never
+
+      - name: Publish GitHub release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v$(node -p "require('./package.json').version")"
+          FILES="release/Omnipos-Setup.exe release/Omnipos-Setup.exe.blockmap release/latest.yml"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" $FILES --clobber
+          else
+            gh release create "$TAG" $FILES --title "${TAG#v}" --generate-notes --latest
+          fi
