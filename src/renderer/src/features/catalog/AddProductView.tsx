@@ -59,6 +59,7 @@ import { useLicense } from '@/features/auth/LicenseModulesContext';
 import { CustomInput, CustomSelect } from '@/components/ui';
 import { ProductAutocomplete } from '@/components/common/ProductAutocomplete';
 import { PackLevelsEditor, PackRow, packRowsFromProduct, validatePackRows, packFieldsToSave } from './PackLevelsEditor';
+import { getPackExamples, packChainLabel } from './packExamples';
 import {
   CategoryUnitsVariantsPicker,
   getDefaultCategoryUnitsAndSizes,
@@ -852,6 +853,9 @@ export function AddProductView(): React.JSX.Element {
     }
     return 'standard';
   }, [businessProfiles, detectedProfile, searchParams]);
+
+  // Pack-size examples (Carton ➔ Box ➔ PCS, or Strip ➔ Tablet for a pharmacy) for the store's business type
+  const packExamples = React.useMemo(() => getPackExamples(activeRetailProfileKey), [activeRetailProfileKey]);
 
   const initialUrlCat = searchParams.get('category');
   const initialProf = initialUrlCat ? detectCategoryProfile(initialUrlCat) : null;
@@ -4899,7 +4903,7 @@ export function AddProductView(): React.JSX.Element {
                   Pack Sizes / Unit Conversion
                 </span>
                 <span style={{ fontSize: '11px', backgroundColor: tokens.colorPaletteBlueBackground2, color: tokens.colorPaletteBlueForeground2, padding: '2px 8px', borderRadius: '8px', fontWeight: 600 }}>
-                  Carton ➔ Box ➔ Strip ➔ Tablet
+                  {packChainLabel(packExamples)}
                 </span>
               </div>
               <Caption1 style={{ color: tokens.colorNeutralForeground2, display: 'block', marginBottom: '14px' }}>
@@ -4913,7 +4917,11 @@ export function AddProductView(): React.JSX.Element {
                   render={({ field }) => (
                     <CustomInput
                       label="Retail (Base) Unit"
-                      placeholder={`e.g. TABLET (default ${watchedUnit || 'PCS'})`}
+                      placeholder={
+                        packExamples.base === (watchedUnit || 'PCS').toUpperCase()
+                          ? `Default ${watchedUnit || 'PCS'}`
+                          : `e.g. ${packExamples.base} (default ${watchedUnit || 'PCS'})`
+                      }
                       value={field.value || ''}
                       onChange={field.onChange}
                     />
@@ -4937,6 +4945,7 @@ export function AddProductView(): React.JSX.Element {
 
               <PackLevelsEditor
                 rows={packRows}
+                examples={packExamples}
                 onChange={setPackRows}
                 baseUnit={productForm.watch('secondaryUnit')?.trim() || watchedUnit || 'PCS'}
                 basePrice={(() => {
