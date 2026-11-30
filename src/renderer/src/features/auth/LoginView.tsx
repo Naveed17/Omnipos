@@ -15,11 +15,15 @@ import { userStorage } from './userStorage';
 import { useNavigate } from 'react-router-dom';
 
 /**
- * Windows 11 sign-in: one neutral card on the Mica backdrop (like the Microsoft
- * account / Settings sign-in), Win11 type ramp, Fluent Field + Input controls and a
- * single accent button. The brand colour only appears on the app mark and the
- * primary button.
+ * Windows 11 sign-in, two panels: an artwork panel on the left (abstract "bloom"
+ * in the brand colour, like the Windows 11 wallpaper / lock screen) and the sign-in
+ * form on the right. Win11 type ramp, Fluent Field + Input controls, 8px card radius
+ * and a single accent button. The artwork panel hides on narrow windows, leaving
+ * just the form card.
  */
+const NARROW = '@media (max-width: 860px)';
+const WIDE = '@media (min-width: 861px)';
+
 const useStyles = makeStyles({
   page: {
     display: 'flex',
@@ -34,42 +38,163 @@ const useStyles = makeStyles({
   },
   card: {
     width: '100%',
-    maxWidth: '440px',
+    maxWidth: '960px',
+    minHeight: '540px',
     margin: 'auto',
     display: 'flex',
-    flexDirection: 'column',
-    gap: '24px',
-    padding: '40px 40px 24px',
+    gap: '8px',
+    padding: '8px',
     boxSizing: 'border-box',
     borderRadius: tokens.borderRadiusXLarge, // 8px — Win11 card / dialog
     backgroundColor: tokens.colorNeutralBackground1,
     border: `1px solid ${tokens.colorNeutralStroke2}`,
     boxShadow: tokens.shadow16,
-    '@media (max-width: 520px)': {
-      padding: '28px 24px 20px',
+    [NARROW]: {
+      maxWidth: '440px',
+      minHeight: 'auto',
+      padding: 0,
     },
   },
 
-  /* App identity */
-  brandRow: {
+  /* ── Artwork panel ── */
+  art: {
+    position: 'relative',
+    flex: '1 1 50%',
+    minWidth: 0,
+    overflow: 'hidden',
+    borderRadius: tokens.borderRadiusLarge, // 6px — nests inside the 8px card
+    // Artwork base: a fixed deep tone (like a wallpaper photo) so the panel reads
+    // the same in light and dark themes; the blooms on top use the brand tokens.
+    backgroundColor: '#140A0D',
+    color: tokens.colorNeutralForegroundOnBrand,
+    display: 'flex',
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+    padding: '28px 32px',
+    boxSizing: 'border-box',
+    [NARROW]: {
+      display: 'none',
+    },
+  },
+  artSvg: {
+    position: 'absolute',
+    inset: 0,
+    width: '100%',
+    height: '100%',
+    pointerEvents: 'none',
+  },
+  artLayer: {
+    position: 'relative',
+    zIndex: 1,
+  },
+  artTop: {
     display: 'flex',
     alignItems: 'center',
-    gap: '12px',
+    gap: '8px',
+    fontSize: tokens.fontSizeBase300,
+    lineHeight: tokens.lineHeightBase300,
+    fontWeight: tokens.fontWeightSemibold,
   },
-  appMark: {
-    width: '40px',
-    height: '40px',
+  artCenter: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    textAlign: 'center',
+    gap: '16px',
+  },
+  artName: {
+    margin: 0,
+    fontSize: tokens.fontSizeHero800, // 28px — Win11 "Title"
+    lineHeight: tokens.lineHeightHero800,
+    fontWeight: tokens.fontWeightSemibold,
+  },
+  artCaption: {
+    margin: '4px 0 0',
+    fontSize: tokens.fontSizeBase300,
+    lineHeight: tokens.lineHeightBase300,
+    opacity: 0.8,
+  },
+  artBottom: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '8px',
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+  },
+  artStatus: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '8px',
+    padding: '6px 12px',
+    borderRadius: tokens.borderRadiusCircular,
+    backgroundColor: 'rgba(0, 0, 0, 0.35)',
+    border: '1px solid rgba(255, 255, 255, 0.14)',
+  },
+  artMuted: {
+    opacity: 0.75,
+  },
+
+  /* App mark (rounded square with the initial) */
+  mark: {
     flexShrink: 0,
-    borderRadius: tokens.borderRadiusXLarge,
+    borderRadius: tokens.borderRadiusLarge,
     backgroundColor: tokens.colorBrandBackground,
     color: tokens.colorNeutralForegroundOnBrand,
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    fontSize: tokens.fontSizeBase500, // 20px
     fontWeight: tokens.fontWeightSemibold,
     lineHeight: 1,
     userSelect: 'none',
+  },
+  markSmall: {
+    width: '24px',
+    height: '24px',
+    borderRadius: tokens.borderRadiusMedium,
+    fontSize: tokens.fontSizeBase200,
+  },
+  markMedium: {
+    width: '36px',
+    height: '36px',
+    fontSize: tokens.fontSizeBase400,
+  },
+  markLarge: {
+    width: '72px',
+    height: '72px',
+    borderRadius: tokens.borderRadiusXLarge,
+    fontSize: tokens.fontSizeHero800,
+    boxShadow: tokens.shadow28,
+  },
+
+  /* ── Form panel ── */
+  formPanel: {
+    flex: '1 1 50%',
+    minWidth: 0,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '40px 48px',
+    boxSizing: 'border-box',
+    [NARROW]: {
+      padding: '32px 28px 20px',
+    },
+  },
+  formInner: {
+    width: '100%',
+    maxWidth: '340px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '24px',
+    [NARROW]: {
+      maxWidth: 'none',
+    },
+  },
+  brandRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '10px',
   },
   brandText: {
     display: 'flex',
@@ -77,8 +202,8 @@ const useStyles = makeStyles({
     minWidth: 0,
   },
   brandName: {
-    fontSize: tokens.fontSizeBase300, // Body Strong 14px
-    lineHeight: tokens.lineHeightBase300,
+    fontSize: tokens.fontSizeBase400, // 16px
+    lineHeight: tokens.lineHeightBase400,
     fontWeight: tokens.fontWeightSemibold,
     color: tokens.colorNeutralForeground1,
   },
@@ -87,12 +212,12 @@ const useStyles = makeStyles({
     lineHeight: tokens.lineHeightBase200,
     color: tokens.colorNeutralForeground3,
   },
-
-  /* Heading */
   header: {
     display: 'flex',
     flexDirection: 'column',
-    gap: '4px',
+    alignItems: 'center',
+    textAlign: 'center',
+    gap: '6px',
   },
   title: {
     margin: 0,
@@ -107,8 +232,6 @@ const useStyles = makeStyles({
     lineHeight: tokens.lineHeightBase300,
     color: tokens.colorNeutralForeground2,
   },
-
-  /* Form */
   form: {
     display: 'flex',
     flexDirection: 'column',
@@ -116,17 +239,12 @@ const useStyles = makeStyles({
   },
   actions: {
     display: 'flex',
+    flexDirection: 'column',
     gap: '8px',
     marginTop: '8px',
-    '@media (max-width: 400px)': {
-      flexDirection: 'column',
-    },
-  },
-  actionButton: {
-    flex: 1,
   },
 
-  /* Footer */
+  /* Footer (narrow windows only; on wide windows the status sits on the artwork) */
   footer: {
     display: 'flex',
     alignItems: 'center',
@@ -138,6 +256,9 @@ const useStyles = makeStyles({
     fontSize: tokens.fontSizeBase200,
     lineHeight: tokens.lineHeightBase200,
     color: tokens.colorNeutralForeground3,
+    [WIDE]: {
+      display: 'none',
+    },
   },
   status: {
     display: 'inline-flex',
@@ -152,7 +273,64 @@ const useStyles = makeStyles({
     backgroundColor: tokens.colorStatusSuccessForeground1,
     flexShrink: 0,
   },
+  statusDotOnArt: {
+    backgroundColor: tokens.colorPaletteLightGreenForeground3,
+  },
 });
+
+/** Abstract Windows 11 style "bloom" artwork in the brand colour. */
+function BloomArt({ className }: { className: string }): React.JSX.Element {
+  const brand = { fill: tokens.colorBrandBackground };
+  const brandHover = { fill: tokens.colorBrandBackgroundHover };
+  const brandPressed = { fill: tokens.colorBrandBackgroundPressed };
+  return (
+    <svg className={className} viewBox="0 0 600 800" preserveAspectRatio="xMidYMid slice" aria-hidden>
+      <defs>
+        <filter id="login-bloom-soft" x="-50%" y="-50%" width="200%" height="200%">
+          <feGaussianBlur stdDeviation="70" />
+        </filter>
+        <filter id="login-bloom-mid" x="-50%" y="-50%" width="200%" height="200%">
+          <feGaussianBlur stdDeviation="28" />
+        </filter>
+        <linearGradient id="login-bloom-shade" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#000" stopOpacity="0.35" />
+          <stop offset="35%" stopColor="#000" stopOpacity="0" />
+          <stop offset="70%" stopColor="#000" stopOpacity="0" />
+          <stop offset="100%" stopColor="#000" stopOpacity="0.55" />
+        </linearGradient>
+      </defs>
+
+      {/* Soft colour fields */}
+      <circle cx="540" cy="90" r="250" style={brand} opacity="0.55" filter="url(#login-bloom-soft)" />
+      <circle cx="40" cy="780" r="300" style={brandPressed} opacity="0.6" filter="url(#login-bloom-soft)" />
+
+      {/* Bloom petals: overlapping ribbons, like the Windows 11 wallpaper */}
+      <g filter="url(#login-bloom-mid)">
+        <ellipse cx="330" cy="430" rx="250" ry="70" transform="rotate(-38 330 430)" style={brand} opacity="0.75" />
+        <ellipse cx="300" cy="470" rx="230" ry="55" transform="rotate(-8 300 470)" style={brandHover} opacity="0.55" />
+        <ellipse cx="320" cy="400" rx="210" ry="45" transform="rotate(-70 320 400)" style={brandPressed} opacity="0.7" />
+      </g>
+
+      {/* Crisp orbit lines */}
+      <circle cx="640" cy="760" r="470" fill="none" stroke="#fff" strokeOpacity="0.12" strokeWidth="1.5" />
+      <circle cx="-60" cy="40" r="330" fill="none" stroke="#fff" strokeOpacity="0.08" strokeWidth="1" />
+
+      {/* Specks */}
+      <g fill="#fff">
+        <circle cx="110" cy="150" r="1.6" opacity="0.55" />
+        <circle cx="190" cy="250" r="1.1" opacity="0.4" />
+        <circle cx="470" cy="300" r="1.4" opacity="0.5" />
+        <circle cx="520" cy="560" r="1.2" opacity="0.35" />
+        <circle cx="90" cy="520" r="1.3" opacity="0.4" />
+        <circle cx="400" cy="680" r="1.5" opacity="0.45" />
+        <circle cx="260" cy="120" r="1" opacity="0.35" />
+      </g>
+
+      {/* Darken top and bottom so the text stays readable */}
+      <rect x="0" y="0" width="600" height="800" fill="url(#login-bloom-shade)" />
+    </svg>
+  );
+}
 
 type InvalidField = 'username' | 'password' | null;
 
@@ -236,112 +414,137 @@ export function LoginView(): React.JSX.Element {
 
   return (
     <div className={styles.page}>
-      <main className={styles.card} aria-labelledby="login-title">
-        <div className={styles.brandRow}>
-          <div className={styles.appMark} aria-hidden>
-            O
+      <div className={styles.card}>
+        {/* ── Artwork panel ── */}
+        <aside className={styles.art}>
+          <BloomArt className={styles.artSvg} />
+
+          <div className={`${styles.artLayer} ${styles.artTop}`} aria-hidden>
+            <div className={`${styles.mark} ${styles.markSmall}`}>O</div>
+            Omnipos
           </div>
-          <div className={styles.brandText}>
-            <span className={styles.brandName}>Omnipos</span>
-            <span className={styles.brandCaption}>Restaurant &amp; retail POS and ERP</span>
+
+          <div className={`${styles.artLayer} ${styles.artCenter}`} aria-hidden>
+            <div className={`${styles.mark} ${styles.markLarge}`}>O</div>
+            <div>
+              <p className={styles.artName}>Omnipos</p>
+              <p className={styles.artCaption}>Restaurant &amp; retail POS and ERP</p>
+            </div>
           </div>
-        </div>
 
-        <header className={styles.header}>
-          <h1 id="login-title" className={styles.title}>
-            Sign in
-          </h1>
-          <p className={styles.subtitle}>
-            Use your username or staff ID to open the POS register, kitchen display and store back office.
-          </p>
-        </header>
-
-        <form onSubmit={handleSubmit} className={styles.form} noValidate>
-          {formError && (
-            <MessageBar intent="error" role="alert">
-              <MessageBarBody>{formError}</MessageBarBody>
-            </MessageBar>
-          )}
-
-          <Field
-            label="Username or staff ID"
-            required
-            validationState={fieldError('username') ? 'error' : 'none'}
-            validationMessage={fieldError('username')}
-          >
-            <Input
-              ref={usernameRef}
-              id="login-username"
-              size="large"
-              value={username}
-              onChange={(_, data) => {
-                setUsername(data.value);
-                if (invalidField === 'username') setInvalidField(null);
-              }}
-              placeholder="e.g. admin or cashier"
-              autoComplete="username"
-              autoFocus
-              contentAfter={<Person20Regular aria-hidden />}
-            />
-          </Field>
-
-          <Field
-            label="Password"
-            required
-            validationState={fieldError('password') ? 'error' : 'none'}
-            validationMessage={fieldError('password')}
-          >
-            <Input
-              ref={passwordRef}
-              id="login-password"
-              size="large"
-              type={showPassword ? 'text' : 'password'}
-              value={password}
-              onChange={(_, data) => {
-                setPassword(data.value);
-                if (invalidField === 'password') setInvalidField(null);
-              }}
-              placeholder="Enter your password"
-              autoComplete="current-password"
-              contentAfter={
-                <Tooltip content={showPassword ? 'Hide password' : 'Show password'} relationship="label">
-                  <Button
-                    type="button"
-                    appearance="transparent"
-                    size="small"
-                    aria-pressed={showPassword}
-                    icon={showPassword ? <EyeOff20Regular /> : <Eye20Regular />}
-                    onClick={() => setShowPassword((v) => !v)}
-                  />
-                </Tooltip>
-              }
-            />
-          </Field>
-
-          <div className={styles.actions}>
-            <Button type="submit" appearance="primary" size="large" className={styles.actionButton}>
-              Sign in
-            </Button>
-            <Button
-              type="button"
-              appearance="secondary"
-              size="large"
-              onClick={fillAdminCredentials}
-              className={styles.actionButton}
-            >
-              Quick admin
-            </Button>
+          <div className={`${styles.artLayer} ${styles.artBottom}`}>
+            <span className={styles.artStatus}>
+              <span className={`${styles.statusDot} ${styles.statusDotOnArt}`} aria-hidden />
+              Local SQLite engine live
+            </span>
+            <span className={styles.artMuted}>Works offline</span>
           </div>
-        </form>
+        </aside>
 
-        <footer className={styles.footer}>
-          <span className={styles.status}>
-            <span className={styles.statusDot} aria-hidden />
-            Local SQLite engine live
-          </span>
-          <span>Works offline</span>
-        </footer>
-      </main>
+        {/* ── Sign-in form ── */}
+        <main className={styles.formPanel} aria-labelledby="login-title">
+          <div className={styles.formInner}>
+            <div className={styles.brandRow}>
+              <div className={`${styles.mark} ${styles.markMedium}`} aria-hidden>
+                O
+              </div>
+              <div className={styles.brandText}>
+                <span className={styles.brandName}>Omnipos</span>
+                <span className={styles.brandCaption}>Restaurant &amp; retail POS and ERP</span>
+              </div>
+            </div>
+
+            <header className={styles.header}>
+              <h1 id="login-title" className={styles.title}>
+                Sign in
+              </h1>
+              <p className={styles.subtitle}>
+                Use your username or staff ID to open the POS register, kitchen display and store back office.
+              </p>
+            </header>
+
+            <form onSubmit={handleSubmit} className={styles.form} noValidate>
+              {formError && (
+                <MessageBar intent="error" role="alert">
+                  <MessageBarBody>{formError}</MessageBarBody>
+                </MessageBar>
+              )}
+
+              <Field
+                label="Username or staff ID"
+                required
+                validationState={fieldError('username') ? 'error' : 'none'}
+                validationMessage={fieldError('username')}
+              >
+                <Input
+                  ref={usernameRef}
+                  id="login-username"
+                  size="large"
+                  value={username}
+                  onChange={(_, data) => {
+                    setUsername(data.value);
+                    if (invalidField === 'username') setInvalidField(null);
+                  }}
+                  placeholder="e.g. admin or cashier"
+                  autoComplete="username"
+                  autoFocus
+                  contentAfter={<Person20Regular aria-hidden />}
+                />
+              </Field>
+
+              <Field
+                label="Password"
+                required
+                validationState={fieldError('password') ? 'error' : 'none'}
+                validationMessage={fieldError('password')}
+              >
+                <Input
+                  ref={passwordRef}
+                  id="login-password"
+                  size="large"
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(_, data) => {
+                    setPassword(data.value);
+                    if (invalidField === 'password') setInvalidField(null);
+                  }}
+                  placeholder="Enter your password"
+                  autoComplete="current-password"
+                  contentAfter={
+                    <Tooltip content={showPassword ? 'Hide password' : 'Show password'} relationship="label">
+                      <Button
+                        type="button"
+                        appearance="transparent"
+                        size="small"
+                        aria-pressed={showPassword}
+                        icon={showPassword ? <EyeOff20Regular /> : <Eye20Regular />}
+                        onClick={() => setShowPassword((v) => !v)}
+                      />
+                    </Tooltip>
+                  }
+                />
+              </Field>
+
+              <div className={styles.actions}>
+                <Button type="submit" appearance="primary" size="large">
+                  Sign in
+                </Button>
+                <Button type="button" appearance="secondary" size="large" onClick={fillAdminCredentials}>
+                  Quick admin
+                </Button>
+              </div>
+            </form>
+
+            <footer className={styles.footer}>
+              <span className={styles.status}>
+                <span className={styles.statusDot} aria-hidden />
+                Local SQLite engine live
+              </span>
+              <span>Works offline</span>
+            </footer>
+          </div>
+        </main>
+      </div>
     </div>
   );
 }
