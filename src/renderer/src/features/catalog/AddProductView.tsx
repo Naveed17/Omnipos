@@ -28,6 +28,7 @@ import {
   Scales20Regular,
   Flash20Regular,
   Checkmark16Filled,
+  BarcodeScanner20Regular,
 } from '@fluentui/react-icons';
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useForm, Controller } from 'react-hook-form';
@@ -90,6 +91,7 @@ import {
 import { setLocalVariantRegistry } from '@/lib/variants';
 import { CategoryProfile } from '@/lib/types';
 import { getLowStockDefault } from '@/lib/stockStatus';
+import { useBarcodeScanner } from '@/lib/useBarcodeScanner';
 
 export const PRICING_TYPES_FASTFOOD = [
   {
@@ -788,6 +790,34 @@ export function AddProductView(): React.JSX.Element {
   );
 
   const watchedModule = productForm.watch('module');
+
+  // USB / keyboard-wedge scanner: scanning the product's own barcode fills Barcode / SKU
+  const barcodeInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [scanArmed, setScanArmed] = useState(false);
+  const handleBarcodeScanned = (code: string) => {
+    productForm.setValue('skuCode', code, { shouldDirty: true });
+    setScanArmed(false);
+    const clash = allProducts.find(
+      (p) => p.id !== editId && (p.barcode === code || p.skuCode === code)
+    );
+    if (clash) {
+      notifyWarning(`Barcode ${code} is already used by "${clash.name}". Scan a different code or change that item first.`);
+    } else {
+      notifySuccess(`Barcode ${code} scanned`);
+    }
+  };
+  useBarcodeScanner({
+    enabled: watchedModule !== 'fastfood',
+    fieldRef: barcodeInputRef,
+    onScan: handleBarcodeScanned,
+  });
+  const armBarcodeScan = () => {
+    const input = barcodeInputRef.current;
+    if (!input) return;
+    setScanArmed(true);
+    input.focus();
+    input.select();
+  };
 
   React.useEffect(() => {
     const allowed =
@@ -4580,23 +4610,50 @@ export function AddProductView(): React.JSX.Element {
                     control={productForm.control}
                     name="skuCode"
                     render={({ field }) => (
-                      <CustomInput
-                        label="Barcode / SKU"
-                        placeholder="Scan barcode or click Auto"
-                        value={field.value || ''}
-                        onChange={field.onChange}
-                        rightElement={
-                          <button
-                            type="button"
-                            onClick={() => productForm.setValue('skuCode', generateRandomSku())}
-                            title="Generate automatic random barcode"
-                            className={mergeClasses(styles.linkBtn, styles.apStyle_107)}
-                          >
-                            <Flash20Regular className={styles.apStyle_108} />
-                            <span>Auto Barcode</span>
-                          </button>
-                        }
-                      />
+                      <>
+                        <CustomInput
+                          ref={(el) => {
+                            field.ref(el);
+                            barcodeInputRef.current = el;
+                          }}
+                          label="Barcode / SKU"
+                          placeholder={scanArmed ? 'Scan now…' : 'Scan barcode or click Auto'}
+                          value={field.value || ''}
+                          onChange={field.onChange}
+                          onBlur={() => {
+                            setScanArmed(false);
+                            field.onBlur();
+                          }}
+                          rightElement={
+                            <span className={styles.apStyle_107}>
+                              <button
+                                type="button"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={armBarcodeScan}
+                                title="Scan the product's own barcode with the scanner"
+                                className={mergeClasses(styles.linkBtn, styles.apStyle_107)}
+                              >
+                                <BarcodeScanner20Regular className={styles.apStyle_108} />
+                                <span>Scan</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => productForm.setValue('skuCode', generateRandomSku())}
+                                title="Generate automatic random barcode"
+                                className={mergeClasses(styles.linkBtn, styles.apStyle_107)}
+                              >
+                                <Flash20Regular className={styles.apStyle_108} />
+                                <span>Auto Barcode</span>
+                              </button>
+                            </span>
+                          }
+                        />
+                        <Caption1 style={{ color: scanArmed ? tokens.colorBrandForeground1 : tokens.colorNeutralForeground3, display: 'block', marginTop: 4 }}>
+                          {scanArmed
+                            ? 'Scan now… point the scanner at the product barcode.'
+                            : 'Has its own barcode? Just scan it on this page.'}
+                        </Caption1>
+                      </>
                     )}
                   />
                 )}
