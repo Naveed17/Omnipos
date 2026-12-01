@@ -1,5 +1,6 @@
 import { uid } from '@/lib/utils';
 import { posApi } from '@/lib/api';
+import { isPasswordHash, verifyPasswordHash } from './passwordHash';
 
 export type UserPermissionKey =
   | 'pos_fastfood'
@@ -96,6 +97,8 @@ export interface AppUser {
   name: string;
   role: 'admin' | 'cashier';
   password: string;
+  /** License admin password as sent by the license server (PBKDF2). Used when password is empty. */
+  passwordHash?: string;
   permissions: UserPermissionKey[];
   isActive: boolean;
   phone?: string;
@@ -132,13 +135,23 @@ const DEFAULT_CASHIER_PERMISSIONS: UserPermissionKey[] = [
   'pos_omnimart',
 ];
 
-export function createLicenseAdmin(custom?: { username?: string; password?: string; name?: string }): AppUser {
+/** Admin details from the license server. Newer servers send only a hash, never the password. */
+export interface LicenseAdminInfo {
+  username?: string;
+  password?: string;
+  passwordHash?: string;
+  name?: string;
+}
+
+export function createLicenseAdmin(custom?: LicenseAdminInfo): AppUser {
+  const hash = isPasswordHash(custom?.passwordHash) ? custom!.passwordHash : undefined;
   return {
     id: `user_admin_${Date.now()}`,
     username: custom?.username?.trim() || 'admin',
     name: custom?.name?.trim() || 'Store Manager (Admin)',
     role: 'admin',
-    password: custom?.password?.trim() || '1234',
+    password: hash ? '' : custom?.password?.trim() || '1234',
+    ...(hash ? { passwordHash: hash } : {}),
     permissions: DEFAULT_ADMIN_PERMISSIONS,
     isActive: true,
     createdAt: new Date().toISOString(),
@@ -152,7 +165,7 @@ class UserStorage {
    */
   initAdminForLicense(
     licenseKey: string,
-    custom?: { username?: string; password?: string; name?: string },
+    custom?: LicenseAdminInfo,
   ): AppUser {
     const normKey = (licenseKey || 'DEFAULT').toUpperCase().trim();
     const storageKey = `omnipos.users.${normKey}`;
@@ -170,8 +183,14 @@ class UserStorage {
               existingAdmin.name = custom.name;
               changed = true;
             }
-            if (custom?.password && custom.password !== existingAdmin.password) {
+            if (isPasswordHash(custom?.passwordHash) && custom!.passwordHash !== existingAdmin.passwordHash) {
+              // Re-activation brings the license admin password (as a hash) back, as before
+              existingAdmin.passwordHash = custom!.passwordHash;
+              existingAdmin.password = '';
+              changed = true;
+            } else if (custom?.password && custom.password !== existingAdmin.password) {
               existingAdmin.password = custom.password;
+              delete existingAdmin.passwordHash;
               changed = true;
             }
             if (changed) {
@@ -325,6 +344,8 @@ class UserStorage {
       permissions: nextPermissions,
       updatedAt: new Date().toISOString(),
     };
+    // A password set here replaces the license-server hash
+    if (updates.password) delete updatedUser.passwordHash;
 
     users[index] = updatedUser;
     this.save(users);
@@ -349,6 +370,7 @@ class UserStorage {
     if (!user) return false;
 
     user.password = newPass.trim();
+    delete user.passwordHash;
     user.updatedAt = new Date().toISOString();
     this.save(users);
     void posApi.logActivity({ action: 'user.password', entity: 'Staff', entityId: userId, summary: `Password changed for ${user.name} (${user.username})` });
@@ -374,10 +396,10 @@ class UserStorage {
     return true;
   }
 
-  verifyCredentials(
+  async verifyCredentials(
     username: string,
     password: string
-  ): { success: boolean; user?: AppUser; error?: string } {
+  ): Promise<{ success: boolean; user?: AppUser; error?: string }> {
     const cleanUsername = username.trim().toLowerCase();
     const cleanPass = password.trim();
 
@@ -393,7 +415,9 @@ class UserStorage {
       };
     }
 
-    if (user.password !== cleanPass) {
+    // License admin from a newer server: only a hash is kept (no plain password on this PC)
+    const ok = !user.password && user.passwordHash ? await verifyPasswordHash(cleanPass, user.passwordHash) : user.password === cleanPass;
+    if (!ok) {
       return { success: false, error: 'Invalid password. Please check your credentials.' };
     }
 

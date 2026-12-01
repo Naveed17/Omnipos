@@ -380,7 +380,7 @@ export function LoginView(): React.JSX.Element {
     if (field === 'password') passwordRef.current?.focus();
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
     setInvalidField(null);
@@ -395,7 +395,11 @@ export function LoginView(): React.JSX.Element {
       return;
     }
 
-    const result = userStorage.verifyCredentials(username, password);
+    const result = await userStorage.verifyCredentials(username, password).catch((err: any) => ({
+      success: false as const,
+      user: undefined,
+      error: err?.message || 'Could not check the password.',
+    }));
     if (!result.success || !result.user) {
       showError(result.error || 'Invalid username or password', null);
       return;

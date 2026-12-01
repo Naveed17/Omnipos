@@ -463,7 +463,7 @@ export function registerLicenseIpc(): void {
         modules?: Record<string, boolean>;
         businessProfiles?: string[];
         schemaId?: string;
-        adminUser?: { username: string; password?: string; name?: string };
+        adminUser?: { username: string; password?: string; passwordHash?: string; name?: string };
       };
 
       if (data.ok) {
