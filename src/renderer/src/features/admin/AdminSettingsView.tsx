@@ -151,6 +151,7 @@ const ROLE_OPTIONS = [
 
 import { useAdminSettingsStyles, useStyles } from './adminSettings.styles';
 import { StockLockSettingsCard } from './StockLockSettingsCard';
+import { CloudSyncSettingsCard } from './CloudSyncSettingsCard';
 import { readTileSize, writeTileSize, type TileSize } from '@/features/pos/catalog/TileBoard';
 
 export function AdminSettingsView(): React.JSX.Element {
@@ -1862,6 +1863,7 @@ export function AdminSettingsView(): React.JSX.Element {
       {/* ── TAB 4: Database Backup & Recovery (SQLite & JSON) ── */}
       {activeTab === 'backup' && (
         <div className={styles.tabColumnContainer}>
+          <CloudSyncSettingsCard />
           {/* Top Status Card */}
           <div className={styles.card}>
             <div className={mergeClasses(styles.cardHeader, styles.cardHeaderBetween)}>
