@@ -11,6 +11,18 @@ export interface PosSupportContact {
   email: string;
 }
 
+export interface PosCloudSyncStatus {
+  enabled: boolean;
+  phase: 'off' | 'no-license' | 'registering' | 'pending-approval' | 'active' | 'revoked' | 'error';
+  deviceId: string | null;
+  deviceName: string | null;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  pendingChanges: number;
+  commandsApplied: number;
+  message: string | null;
+}
+
 export interface PosUpdateProgress {
   percent: number;
   transferred: number;
@@ -77,6 +89,13 @@ export interface PosApi {
     syncCloud: (filePath?: string) => Promise<{ ok: boolean; message?: string; cloudId?: string; error?: string }>;
     triggerDailyCheck: () => Promise<{ executed: boolean; reason?: string; cloudId?: string }>;
   };
+  /** Online sync of this till with the owner's admin devices (off until enabled). */
+  cloud: {
+    status: () => Promise<PosCloudSyncStatus>;
+    enable: () => Promise<PosCloudSyncStatus>;
+    disable: () => Promise<PosCloudSyncStatus>;
+    syncNow: () => Promise<PosCloudSyncStatus>;
+  };
   update: PosUpdateApi;
   /** The computer went to sleep ('suspend') or was locked ('lock-screen'). Returns an unsubscribe. */
   onSystemLock: (callback: (reason: 'suspend' | 'lock-screen') => void) => () => void;
@@ -113,6 +132,12 @@ const posApi: PosApi = {
     flushSync: (data) => ipcRenderer.invoke('backup:flush-sync', data),
     syncCloud: (filePath) => ipcRenderer.invoke('backup:sync-cloud', filePath),
     triggerDailyCheck: () => ipcRenderer.invoke('backup:trigger-daily-check'),
+  },
+  cloud: {
+    status: () => ipcRenderer.invoke('cloud:status'),
+    enable: () => ipcRenderer.invoke('cloud:enable'),
+    disable: () => ipcRenderer.invoke('cloud:disable'),
+    syncNow: () => ipcRenderer.invoke('cloud:sync-now'),
   },
   onSystemLock: (callback) => {
     const handler = (_: any, reason: any) => callback(reason);
