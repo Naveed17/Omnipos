@@ -8,6 +8,8 @@ import { startBackendServer, type BackendServer } from './backend/server';
 import { registerLicenseIpc } from './license/license.ipc';
 import { registerPrintIpc } from './print/print.ipc';
 import { registerBackupIpc } from './backup/backup.ipc';
+import { registerCloudIpc } from './cloud/cloud.ipc';
+import { cloudSync } from './cloud/cloudSync';
 import { initAutoUpdater } from './updater';
 
 app.setName('Omnipos');
@@ -172,7 +174,11 @@ app.whenReady().then(async () => {
     registerLicenseIpc();
     registerPrintIpc();
     registerBackupIpc();
+    registerCloudIpc();
     initAutoUpdater();
+
+    // Background cloud sync (off until enabled; never blocks the till)
+    cloudSync.start(backendServer.url);
 
     // 4. Create Main Desktop Window
     createWindow();
