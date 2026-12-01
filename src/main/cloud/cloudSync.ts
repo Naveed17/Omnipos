@@ -109,12 +109,12 @@ class HttpError extends Error {
   }
 }
 
-/** JSON-safe copy: BigInt → number, Date → ISO, big inline images dropped. */
+/** JSON-safe copy: BigInt → number, Date → ISO, big inline images and password hashes dropped. */
 function toJson(row: any): any {
   return JSON.parse(
     JSON.stringify(row, (k, v) => {
       if (typeof v === 'bigint') return Number(v);
-      if (k === 'imageBase64') return undefined;
+      if (k === 'imageBase64' || k === 'passwordHash' || k === 'password') return undefined;
       return v;
     })
   );
@@ -484,6 +484,12 @@ class CloudSyncClient {
         });
         const after = await db.product.findUnique({ where: { id: product.id }, select: { openingStock: true } });
         return { movementId: out.id, stockAfter: after?.openingStock ?? null };
+      }
+      case 'user.upsert': {
+        // Staff account from the owner: applied (and logged) by the till, which also refuses
+        // a duplicate username or disabling the last active admin
+        const out = await this.local('POST', '/api/staff-users/apply', { user: p.user });
+        return { userId: out.id, username: out.username, passwordChanged: !!out.passwordChanged };
       }
       default:
         throw new HttpError(400, 'unknown_command', `This app version cannot apply "${cmd.type}".`);

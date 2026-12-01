@@ -9,6 +9,7 @@ import { registerLicenseIpc } from './license/license.ipc';
 import { registerPrintIpc } from './print/print.ipc';
 import { registerBackupIpc } from './backup/backup.ipc';
 import { registerCloudIpc } from './cloud/cloud.ipc';
+import { registerCloudAdminIpc } from './cloud/adminClient';
 import { cloudSync } from './cloud/cloudSync';
 import { initAutoUpdater } from './updater';
 
@@ -175,6 +176,7 @@ app.whenReady().then(async () => {
     registerPrintIpc();
     registerBackupIpc();
     registerCloudIpc();
+    registerCloudAdminIpc();
     initAutoUpdater();
 
     // Background cloud sync (off until enabled; never blocks the till)

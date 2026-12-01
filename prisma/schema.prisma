@@ -318,6 +318,22 @@ model ActivityLog {
   @@index([userName])
 }
 
+/// Till staff accounts (mirror of the app's user list, for the owner's admin devices). Passwords as hashes only.
+model StaffUser {
+  id                String    @id
+  username          String
+  name              String
+  role              String    // "admin" | "cashier"
+  permissions       String    // JSON UserPermissionKey[]
+  isActive          Boolean   @default(true)
+  phone             String?
+  passwordHash      String?   // pbkdf2$sha256$… (never sent to the cloud)
+  passwordUpdatedAt DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime
+  deletedAt         DateTime?
+}
+
 model AppSetting {
   key       String   @id
   value     String

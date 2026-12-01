@@ -388,6 +388,23 @@ const RULES: RouteRule[] = [
   rule('POST', '/api/vendors/import', () => ({ action: 'vendor.import', entity: 'Supplier', summary: 'Supplier data synced from this computer' })),
 
   // ── Money ──
+  rule('POST', '/api/staff-users/apply', ({ body, result }) => {
+    const u = body?.user || {};
+    const parts = [
+      u.role ? `role ${u.role}` : '',
+      u.isActive === false ? 'disabled' : u.isActive === true ? 'active' : '',
+      Array.isArray(u.permissions) ? `permissions: ${u.permissions.join(', ') || 'none'}` : '',
+      u.passwordHash ? 'password changed' : '',
+    ].filter(Boolean);
+    return {
+      action: u.id ? 'user.update' : 'user.create',
+      entity: 'Staff',
+      entityId: result?.id || u.id,
+      summary: `Staff account ${u.id ? 'edited' : 'created'} from the admin device: ${result?.name || u.name || u.username || u.id}${parts.length ? ` — ${parts.join('; ')}` : ''}`,
+      // Never the password hash
+      details: compact({ username: u.username, role: u.role, isActive: u.isActive, permissions: u.permissions }),
+    };
+  }),
   rule('POST', '/api/expenses', ({ body }) => ({
     action: 'expense.create',
     entity: 'Expense',
@@ -456,6 +473,8 @@ const IGNORED = [
   /^\/api\/sync\//,
   /^\/api\/stock-alerts\//,
   /^\/api\/health/,
+  // The app mirroring its own staff list (each change is already logged by the app itself)
+  /^\/api\/staff-users$/,
 ];
 
 let tableReady: Promise<void> | null = null;

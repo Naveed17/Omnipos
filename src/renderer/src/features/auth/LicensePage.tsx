@@ -240,9 +240,34 @@ const useStyles = makeStyles({
     color: tokens.colorBrandForeground1,
     fontWeight: 600,
   },
+  adminLink: {
+    display: 'block',
+    width: '100%',
+    marginTop: '14px',
+    padding: '8px',
+    border: 'none',
+    background: 'transparent',
+    cursor: 'pointer',
+    fontFamily: 'inherit',
+    fontSize: '13px',
+    fontWeight: 600,
+    color: tokens.colorBrandForeground1,
+    textAlign: 'center',
+    ':hover': { textDecorationLine: 'underline' },
+    ':disabled': { cursor: 'default', opacity: 0.5 },
+  },
 });
 
-export function LicensePage({ onActivated, initialNotice }: { onActivated: () => void; initialNotice?: string }): React.JSX.Element {
+export function LicensePage({
+  onActivated,
+  initialNotice,
+  onAdminConnect,
+}: {
+  onActivated: () => void;
+  initialNotice?: string;
+  /** Desktop only: set this PC up as the owner's admin PC instead of a till */
+  onAdminConnect?: () => void;
+}): React.JSX.Element {
   const styles = useStyles();
   const [suffix, setSuffix] = useState('');
   const [error, setError] = useState('');
@@ -390,6 +415,12 @@ export function LicensePage({ onActivated, initialNotice }: { onActivated: () =>
             )}
           </button>
         </form>
+
+        {onAdminConnect && (
+          <button type="button" onClick={onAdminConnect} disabled={loading} className={styles.adminLink}>
+            Shop owner? Connect this PC as your admin PC
+          </button>
+        )}
 
         <div className={styles.footer}>
           <div className={styles.footerText}>

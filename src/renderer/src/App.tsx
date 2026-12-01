@@ -36,6 +36,9 @@ import { PurchaseBillModal } from '@/features/inventory/PurchaseBillModal';
 import { StockLockProvider, useStockLock } from '@/features/inventory/StockLockContext';
 import { StockLockDialog, StockLockGate } from '@/features/inventory/StockLockGate';
 import { makeStyles, Spinner, tokens } from '@fluentui/react-components';
+import { RemoteAdminApp } from '@/features/remote/RemoteAdminApp';
+import { AdminConnectView } from '@/features/remote/AdminConnectView';
+import { startStaffSync } from '@/features/auth/staffSync';
 
 import { getOrCreateBrowserHwid, getWebLicenseApiBase } from '@/lib/webLicense';
 import { resetTenantMeta } from '@/lib/api';
@@ -200,7 +203,57 @@ function RootRedirect(): React.JSX.Element {
   return <Navigate to={getDefaultAccessibleRoute(modules, hasPermission)} replace />;
 }
 
+type CloudAdminStatus = Awaited<ReturnType<NonNullable<Window['posApi']>['cloudAdmin']['status']>>;
+
+/**
+ * A PC connected as the owner's admin PC opens the remote console (no POS, no terminal license
+ * seat); every other PC runs the POS as before.
+ */
 export default function App(): React.JSX.Element {
+  const cloudAdmin = typeof window !== 'undefined' ? window.posApi?.cloudAdmin : undefined;
+  const [admin, setAdmin] = useState<CloudAdminStatus | null | undefined>(cloudAdmin ? undefined : null);
+  const [connecting, setConnecting] = useState(false);
+
+  const loadAdmin = useCallback(async () => {
+    if (!cloudAdmin) return;
+    try {
+      setAdmin(await cloudAdmin.status());
+    } catch {
+      setAdmin(null);
+    }
+  }, [cloudAdmin]);
+
+  useEffect(() => {
+    void loadAdmin();
+  }, [loadAdmin]);
+
+  if (admin === undefined) return <></>;
+  if (admin?.connected) {
+    return (
+      <RemoteAdminApp
+        status={admin}
+        onDisconnected={() => {
+          setConnecting(false);
+          void loadAdmin();
+        }}
+      />
+    );
+  }
+  if (connecting) {
+    return (
+      <AdminConnectView
+        onBack={() => setConnecting(false)}
+        onConnected={() => {
+          setConnecting(false);
+          void loadAdmin();
+        }}
+      />
+    );
+  }
+  return <PosApp onAdminConnect={cloudAdmin ? () => setConnecting(true) : undefined} />;
+}
+
+function PosApp({ onAdminConnect }: { onAdminConnect?: () => void }): React.JSX.Element {
   const styles = useStyles();
   const [gate, setGate] = useState<PosLicenseGate | null>(null);
   const [checking, setChecking] = useState(false);
@@ -294,6 +347,11 @@ export default function App(): React.JSX.Element {
     void refreshGate();
   }, [refreshGate]);
 
+  // Staff accounts: keep this PC's list and the database copy (shared with the owner) in step
+  useEffect(() => {
+    if (gate?.state === 'ok') startStaffSync();
+  }, [gate?.state]);
+
   // Global F5 and Ctrl+R window refresh listener across all routes
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
@@ -331,7 +389,7 @@ export default function App(): React.JSX.Element {
 
   // Not activated yet -> Show License Page
   if (gate.state === 'none') {
-    return <LicensePage initialNotice={gate.reason} onActivated={() => void refreshGate()} />;
+    return <LicensePage initialNotice={gate.reason} onActivated={() => void refreshGate()} onAdminConnect={onAdminConnect} />;
   }
 
   // License blocked / disabled from backend -> Show Disabled Overlay

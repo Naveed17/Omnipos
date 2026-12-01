@@ -11,6 +11,23 @@ export interface PosSupportContact {
   email: string;
 }
 
+export interface PosCloudAdminStatus {
+  connected: boolean;
+  deviceId: string | null;
+  status: 'active' | 'pending' | null;
+  licenseKey: string | null;
+  licenseName: string | null;
+  deviceName: string | null;
+}
+
+export interface PosCloudAdminResult<T = any> {
+  ok: boolean;
+  status: number;
+  data?: T;
+  error?: string;
+  code?: string;
+}
+
 export interface PosCloudSyncStatus {
   enabled: boolean;
   phase: 'off' | 'no-license' | 'registering' | 'pending-approval' | 'active' | 'revoked' | 'error';
@@ -96,9 +113,18 @@ export interface PosApi {
     disable: () => Promise<PosCloudSyncStatus>;
     syncNow: () => Promise<PosCloudSyncStatus>;
   };
+  /** Owner's admin PC: connection to the online account and the admin API. */
+  cloudAdmin: {
+    status: () => Promise<PosCloudAdminStatus>;
+    connect: (input: { licenseKey: string; username: string; password: string }) => Promise<PosCloudAdminResult<PosCloudAdminStatus>>;
+    disconnect: () => Promise<PosCloudAdminStatus>;
+    request: <T = any>(method: 'GET' | 'POST', path: string, body?: unknown) => Promise<PosCloudAdminResult<T>>;
+  };
   update: PosUpdateApi;
   /** The computer went to sleep ('suspend') or was locked ('lock-screen'). Returns an unsubscribe. */
   onSystemLock: (callback: (reason: 'suspend' | 'lock-screen') => void) => () => void;
+  /** The owner changed a staff account from an admin device (applied to the database copy). */
+  onStaffChanged: (callback: () => void) => () => void;
 }
 
 const posApi: PosApi = {
@@ -139,11 +165,24 @@ const posApi: PosApi = {
     disable: () => ipcRenderer.invoke('cloud:disable'),
     syncNow: () => ipcRenderer.invoke('cloud:sync-now'),
   },
+  cloudAdmin: {
+    status: () => ipcRenderer.invoke('cloudAdmin:status'),
+    connect: (input) => ipcRenderer.invoke('cloudAdmin:connect', input),
+    disconnect: () => ipcRenderer.invoke('cloudAdmin:disconnect'),
+    request: (method, path, body) => ipcRenderer.invoke('cloudAdmin:request', method, path, body),
+  },
   onSystemLock: (callback) => {
     const handler = (_: any, reason: any) => callback(reason);
     ipcRenderer.on('app:system-lock', handler);
     return () => {
       ipcRenderer.removeListener('app:system-lock', handler);
+    };
+  },
+  onStaffChanged: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on('staff:changed', handler);
+    return () => {
+      ipcRenderer.removeListener('staff:changed', handler);
     };
   },
   update: {
