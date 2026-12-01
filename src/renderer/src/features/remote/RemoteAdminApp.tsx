@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Body1,
   Button,
@@ -9,6 +9,8 @@ import {
   Tab,
   TabList,
   Title3,
+  Tooltip,
+  mergeClasses,
   tokens,
 } from '@fluentui/react-components';
 import {
@@ -18,6 +20,8 @@ import {
   PlugDisconnected20Regular,
   PhoneLaptop20Regular,
   People20Regular,
+  LockClosed20Regular,
+  Key20Regular,
 } from '@fluentui/react-icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { useConfirmDialog } from '@/context/AppNotificationContext';
@@ -27,6 +31,9 @@ import { RemoteProducts } from './RemoteProducts';
 import { RemoteActivity } from './RemoteActivity';
 import { RemoteDevices } from './RemoteDevices';
 import { RemoteStaff } from './RemoteStaff';
+import { AdminPinLock, ChangePinDialog } from './AdminPinLock';
+
+const IDLE_LOCK_MS = 10 * 60_000;
 
 type CloudAdminStatus = Awaited<ReturnType<NonNullable<Window['posApi']>['cloudAdmin']['status']>>;
 type Page = 'overview' | 'products' | 'staff' | 'activity' | 'devices';
@@ -41,7 +48,9 @@ const useStyles = makeStyles({
     borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
     backgroundColor: tokens.colorNeutralBackground1,
   },
-  brand: { display: 'flex', flexDirection: 'column', minWidth: 0 },
+  brand: { display: 'flex', flexDirection: 'column', minWidth: 0, maxWidth: '240px', flexShrink: 0, whiteSpace: 'nowrap' },
+  ellipsis: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  tools: { display: 'flex', gap: '2px', flexShrink: 0 },
   grow: { flex: 1 },
   muted: { color: tokens.colorNeutralForeground3 },
   content: { flex: 1, overflow: 'auto', backgroundColor: tokens.colorNeutralBackground2 },
@@ -70,10 +79,38 @@ export function RemoteAdminApp({ status, onDisconnected }: { status: CloudAdminS
   const [page, setPage] = useState<Page>('overview');
   const [approved, setApproved] = useState(status.status === 'active');
   const [lost, setLost] = useState<string | null>(null);
+  const [hasPin, setHasPin] = useState(status.hasPin);
+  const [locked, setLocked] = useState(!status.unlocked || !status.hasPin);
+  const [changingPin, setChangingPin] = useState(false);
+
+  const lock = useCallback(async () => {
+    await window.posApi?.cloudAdmin.lock();
+    // Nothing of the shop stays on screen or in memory while locked
+    qc.removeQueries({ queryKey: ['remote'] });
+    setLocked(true);
+  }, [qc]);
+
+  // Lock after 10 minutes without mouse / keyboard use, and when the PC sleeps or Windows locks
+  useEffect(() => {
+    if (locked) return;
+    let timer = setTimeout(() => void lock(), IDLE_LOCK_MS);
+    const reset = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void lock(), IDLE_LOCK_MS);
+    };
+    const events = ['pointerdown', 'pointermove', 'keydown', 'wheel'] as const;
+    events.forEach((e) => window.addEventListener(e, reset, { passive: true }));
+    const offSystem = window.posApi?.onSystemLock?.(() => void lock());
+    return () => {
+      clearTimeout(timer);
+      events.forEach((e) => window.removeEventListener(e, reset));
+      offSystem?.();
+    };
+  }, [locked, lock]);
 
   // Waiting for approval: ask the server every 15 s
   useEffect(() => {
-    if (approved) return;
+    if (approved || locked) return;
     let stop = false;
     const check = async () => {
       try {
@@ -89,7 +126,7 @@ export function RemoteAdminApp({ status, onDisconnected }: { status: CloudAdminS
       stop = true;
       clearInterval(t);
     };
-  }, [approved]);
+  }, [approved, locked]);
 
   // Any query that finds the device removed (or the license off) ends the session
   useEffect(() => {
@@ -127,6 +164,21 @@ export function RemoteAdminApp({ status, onDisconnected }: { status: CloudAdminS
     );
   }
 
+  if (locked) {
+    return (
+      <AdminPinLock
+        hasPin={hasPin}
+        sessionTrusted={status.unlocked && !status.hasPin}
+        shopName={status.licenseName}
+        onUnlocked={() => {
+          setHasPin(true);
+          setLocked(false);
+        }}
+        onForgot={() => void disconnect(true)}
+      />
+    );
+  }
+
   if (!approved) {
     return (
       <div className={styles.center}>
@@ -145,8 +197,10 @@ export function RemoteAdminApp({ status, onDisconnected }: { status: CloudAdminS
     <div className={styles.shell}>
       <header className={styles.bar}>
         <div className={styles.brand}>
-          <Subtitle1>{status.licenseName || 'My shop'}</Subtitle1>
-          <Caption1 className={styles.muted}>Admin PC · {status.licenseKey}</Caption1>
+          <Subtitle1 className={styles.ellipsis} title={status.licenseName || undefined}>
+            {status.licenseName || 'My shop'}
+          </Subtitle1>
+          <Caption1 className={mergeClasses(styles.muted, styles.ellipsis)}>Admin PC · {status.licenseKey}</Caption1>
         </div>
         <TabList selectedValue={page} onTabSelect={(_, d) => setPage(d.value as Page)}>
           <Tab value="overview" icon={<Board20Regular />}>
@@ -166,9 +220,17 @@ export function RemoteAdminApp({ status, onDisconnected }: { status: CloudAdminS
           </Tab>
         </TabList>
         <div className={styles.grow} />
-        <Button appearance="subtle" icon={<PlugDisconnected20Regular />} onClick={() => void disconnect(true)}>
-          Disconnect
-        </Button>
+        <div className={styles.tools}>
+          <Tooltip content="Change PIN" relationship="label">
+            <Button appearance="subtle" icon={<Key20Regular />} onClick={() => setChangingPin(true)} />
+          </Tooltip>
+          <Tooltip content="Lock (asks for the PIN)" relationship="label">
+            <Button appearance="subtle" icon={<LockClosed20Regular />} onClick={() => void lock()} />
+          </Tooltip>
+          <Tooltip content="Disconnect this admin PC" relationship="label">
+            <Button appearance="subtle" icon={<PlugDisconnected20Regular />} onClick={() => void disconnect(true)} />
+          </Tooltip>
+        </div>
       </header>
       <main className={styles.content}>
         {page === 'overview' && <RemoteOverview />}
@@ -177,6 +239,7 @@ export function RemoteAdminApp({ status, onDisconnected }: { status: CloudAdminS
         {page === 'activity' && <RemoteActivity />}
         {page === 'devices' && <RemoteDevices selfId={status.deviceId} />}
       </main>
+      {changingPin && <ChangePinDialog onClose={() => setChangingPin(false)} onChanged={() => setHasPin(true)} />}
     </div>
   );
 }

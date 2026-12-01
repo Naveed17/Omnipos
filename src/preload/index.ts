@@ -13,6 +13,8 @@ export interface PosSupportContact {
 
 export interface PosCloudAdminStatus {
   connected: boolean;
+  hasPin: boolean;
+  unlocked: boolean;
   deviceId: string | null;
   status: 'active' | 'pending' | null;
   licenseKey: string | null;
@@ -26,6 +28,12 @@ export interface PosCloudAdminResult<T = any> {
   data?: T;
   error?: string;
   code?: string;
+}
+
+export interface PosPinResult {
+  ok: boolean;
+  error?: string;
+  retryAfterMs?: number;
 }
 
 export interface PosCloudSyncStatus {
@@ -118,6 +126,10 @@ export interface PosApi {
     status: () => Promise<PosCloudAdminStatus>;
     connect: (input: { licenseKey: string; username: string; password: string }) => Promise<PosCloudAdminResult<PosCloudAdminStatus>>;
     disconnect: () => Promise<PosCloudAdminStatus>;
+    /** PIN lock of the admin console on this PC */
+    unlock: (pin: string) => Promise<PosPinResult>;
+    lock: () => Promise<void>;
+    setPin: (input: { pin: string; currentPin?: string; adminUsername?: string; adminPassword?: string }) => Promise<PosPinResult>;
     request: <T = any>(method: 'GET' | 'POST', path: string, body?: unknown) => Promise<PosCloudAdminResult<T>>;
   };
   update: PosUpdateApi;
@@ -169,6 +181,9 @@ const posApi: PosApi = {
     status: () => ipcRenderer.invoke('cloudAdmin:status'),
     connect: (input) => ipcRenderer.invoke('cloudAdmin:connect', input),
     disconnect: () => ipcRenderer.invoke('cloudAdmin:disconnect'),
+    unlock: (pin) => ipcRenderer.invoke('cloudAdmin:unlock', pin),
+    lock: () => ipcRenderer.invoke('cloudAdmin:lock'),
+    setPin: (input) => ipcRenderer.invoke('cloudAdmin:setPin', input),
     request: (method, path, body) => ipcRenderer.invoke('cloudAdmin:request', method, path, body),
   },
   onSystemLock: (callback) => {
