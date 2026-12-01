@@ -17,6 +17,7 @@ import {
   History20Regular,
   PlugDisconnected20Regular,
   PhoneLaptop20Regular,
+  People20Regular,
 } from '@fluentui/react-icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { useConfirmDialog } from '@/context/AppNotificationContext';
@@ -25,9 +26,10 @@ import { RemoteOverview } from './RemoteOverview';
 import { RemoteProducts } from './RemoteProducts';
 import { RemoteActivity } from './RemoteActivity';
 import { RemoteDevices } from './RemoteDevices';
+import { RemoteStaff } from './RemoteStaff';
 
 type CloudAdminStatus = Awaited<ReturnType<NonNullable<Window['posApi']>['cloudAdmin']['status']>>;
-type Page = 'overview' | 'products' | 'activity' | 'devices';
+type Page = 'overview' | 'products' | 'staff' | 'activity' | 'devices';
 
 const useStyles = makeStyles({
   shell: { display: 'flex', flexDirection: 'column', width: '100%', height: '100%', overflow: 'hidden' },
@@ -153,6 +155,9 @@ export function RemoteAdminApp({ status, onDisconnected }: { status: CloudAdminS
           <Tab value="products" icon={<Box20Regular />}>
             Products & stock
           </Tab>
+          <Tab value="staff" icon={<People20Regular />}>
+            Staff
+          </Tab>
           <Tab value="activity" icon={<History20Regular />}>
             Activity
           </Tab>
@@ -168,6 +173,7 @@ export function RemoteAdminApp({ status, onDisconnected }: { status: CloudAdminS
       <main className={styles.content}>
         {page === 'overview' && <RemoteOverview />}
         {page === 'products' && <RemoteProducts />}
+        {page === 'staff' && <RemoteStaff />}
         {page === 'activity' && <RemoteActivity />}
         {page === 'devices' && <RemoteDevices selfId={status.deviceId} />}
       </main>

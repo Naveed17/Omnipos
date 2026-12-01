@@ -32,3 +32,22 @@ export async function verifyPasswordHash(password: string, stored: string): Prom
   for (let i = 0; i < actual.length; i++) diff |= actual[i] ^ expected[i];
   return diff === 0;
 }
+
+const toBase64 = (bytes: Uint8Array): string => {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+};
+
+/**
+ * Hashes a password on this device (used by the owner's admin PC for staff passwords), so only
+ * the hash travels through the cloud. Same format as the till and the license server.
+ */
+export async function hashPassword(password: string, iterations = 120_000): Promise<string> {
+  if (!globalThis.crypto?.subtle) throw new Error('This computer cannot hash passwords (WebCrypto unavailable).');
+  const salt = new Uint8Array(new ArrayBuffer(16));
+  crypto.getRandomValues(salt);
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations }, key, 256);
+  return `pbkdf2$sha256$${iterations}$${toBase64(salt)}$${toBase64(new Uint8Array(bits))}`;
+}

@@ -121,7 +121,7 @@ export interface RemoteProduct {
 
 export interface RemoteCommand {
   id: string;
-  type: 'product.update' | 'product.create' | 'category.upsert' | 'stock.movement';
+  type: 'product.update' | 'product.create' | 'category.upsert' | 'stock.movement' | 'user.upsert';
   payload: any;
   status: 'pending' | 'applied' | 'failed';
   createdBy: string | null;

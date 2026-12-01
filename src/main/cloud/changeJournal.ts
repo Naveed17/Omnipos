@@ -24,6 +24,7 @@ export const SYNCED_TABLES = [
   { entity: 'vendor', model: 'vendor', table: 'Vendor' },
   { entity: 'vendor_transaction', model: 'vendorTransaction', table: 'VendorTransaction' },
   { entity: 'purchase_bill', model: 'purchaseBill', table: 'PurchaseBill' },
+  { entity: 'staff_user', model: 'staffUser', table: 'StaffUser' },
 ] as const;
 
 export type SyncedEntity = (typeof SYNCED_TABLES)[number]['entity'];

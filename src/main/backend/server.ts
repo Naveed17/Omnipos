@@ -4,6 +4,7 @@ import { createServer, Server as HttpServer } from 'node:http';
 import { networkInterfaces } from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { registerRoutes } from './routes';
+import { registerStaffUserRoutes } from './staffUsers';
 import { activityLogMiddleware, registerActivityLogRoutes } from './activityLog';
 import { getImagesRoot } from '../backup/images-paths';
 
@@ -58,6 +59,7 @@ export async function startBackendServer(port = 0, isLan = false): Promise<Backe
   app.use(activityLogMiddleware());
   registerActivityLogRoutes(app);
   registerRoutes(app);
+  registerStaffUserRoutes(app);
 
   const actualPort = await listen(httpServer, port, host);
   const bindHost = host === '0.0.0.0' ? getLanIp() : '127.0.0.1';

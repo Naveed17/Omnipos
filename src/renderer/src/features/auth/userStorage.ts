@@ -99,6 +99,8 @@ export interface AppUser {
   password: string;
   /** License admin password as sent by the license server (PBKDF2). Used when password is empty. */
   passwordHash?: string;
+  /** When the password (or hash) last changed: the newer one wins when the copies are merged */
+  passwordUpdatedAt?: string;
   permissions: UserPermissionKey[];
   isActive: boolean;
   phone?: string;
@@ -152,6 +154,7 @@ export function createLicenseAdmin(custom?: LicenseAdminInfo): AppUser {
     role: 'admin',
     password: hash ? '' : custom?.password?.trim() || '1234',
     ...(hash ? { passwordHash: hash } : {}),
+    passwordUpdatedAt: new Date().toISOString(),
     permissions: DEFAULT_ADMIN_PERMISSIONS,
     isActive: true,
     createdAt: new Date().toISOString(),
@@ -159,7 +162,116 @@ export function createLicenseAdmin(custom?: LicenseAdminInfo): AppUser {
   };
 }
 
+/** Tells the staff sync (staffSync.ts) that the user list changed on this PC. */
+function announceUsersSaved(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(USERS_SAVED_EVENT));
+}
+
+export const USERS_SAVED_EVENT = 'omnipos:users-saved';
+const deletedKey = () => `${getStorageKey()}.deleted`;
+
+/** A staff account as stored in the cashier PC database (StaffUser), possibly changed by the owner. */
+export interface StoredStaffUser {
+  id: string;
+  username: string;
+  name: string;
+  role: 'admin' | 'cashier';
+  permissions: UserPermissionKey[];
+  isActive: boolean;
+  phone?: string | null;
+  passwordHash?: string | null;
+  passwordUpdatedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt?: string | null;
+}
+
+const ms = (v: string | null | undefined): number => {
+  const t = v ? new Date(v).getTime() : NaN;
+  return Number.isFinite(t) ? t : 0;
+};
+
 class UserStorage {
+  /** Ids deleted on this PC that the database copy has not been told about yet. */
+  pendingDeletions(): string[] {
+    try {
+      const a = JSON.parse(localStorage.getItem(deletedKey()) || '[]');
+      return Array.isArray(a) ? a.map(String) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  clearPendingDeletions(ids: string[]): void {
+    const left = this.pendingDeletions().filter((id) => !ids.includes(id));
+    if (left.length) localStorage.setItem(deletedKey(), JSON.stringify(left));
+    else localStorage.removeItem(deletedKey());
+  }
+
+  /**
+   * Takes in changes made in the database copy (by the owner's admin PC / phone). Per user the
+   * newer copy wins; a newer password arrives as a hash. Returns true when something changed.
+   */
+  mergeFromStore(rows: StoredStaffUser[]): boolean {
+    const users = this.load();
+    const pendingDel = this.pendingDeletions();
+    let changed = false;
+    for (const r of rows) {
+      if (pendingDel.includes(r.id)) continue;
+      const i = users.findIndex((u) => u.id === r.id);
+      const local = i >= 0 ? users[i] : null;
+      if (r.deletedAt) {
+        if (local && ms(local.updatedAt) <= ms(r.updatedAt)) {
+          users.splice(i, 1);
+          changed = true;
+        }
+        continue;
+      }
+      if (!local) {
+        if (users.some((u) => u.username.toLowerCase() === r.username.toLowerCase())) continue;
+        users.push({
+          id: r.id,
+          username: r.username,
+          name: r.name,
+          role: r.role,
+          password: '',
+          ...(r.passwordHash ? { passwordHash: r.passwordHash } : {}),
+          passwordUpdatedAt: r.passwordUpdatedAt || undefined,
+          permissions: r.role === 'admin' ? DEFAULT_ADMIN_PERMISSIONS : r.permissions,
+          isActive: r.isActive,
+          phone: r.phone || undefined,
+          createdAt: r.createdAt,
+          updatedAt: r.updatedAt,
+        });
+        changed = true;
+        continue;
+      }
+      const next: AppUser = { ...local };
+      if (ms(r.updatedAt) > ms(local.updatedAt)) {
+        Object.assign(next, {
+          username: r.username,
+          name: r.name,
+          role: r.role,
+          permissions: r.role === 'admin' ? DEFAULT_ADMIN_PERMISSIONS : r.permissions,
+          isActive: r.isActive,
+          phone: r.phone || undefined,
+          updatedAt: r.updatedAt,
+        });
+      }
+      if (r.passwordHash && ms(r.passwordUpdatedAt) > ms(local.passwordUpdatedAt)) {
+        next.password = '';
+        next.passwordHash = r.passwordHash;
+        next.passwordUpdatedAt = r.passwordUpdatedAt || undefined;
+      }
+      if (JSON.stringify(next) !== JSON.stringify(local)) {
+        users[i] = next;
+        changed = true;
+      }
+    }
+    if (changed) this.save(users);
+    return changed;
+  }
+
   /**
    * Initializes or updates the Admin account for a specific license key.
    */
@@ -187,14 +299,18 @@ class UserStorage {
               // Re-activation brings the license admin password (as a hash) back, as before
               existingAdmin.passwordHash = custom!.passwordHash;
               existingAdmin.password = '';
+              existingAdmin.passwordUpdatedAt = new Date().toISOString();
               changed = true;
             } else if (custom?.password && custom.password !== existingAdmin.password) {
               existingAdmin.password = custom.password;
               delete existingAdmin.passwordHash;
+              existingAdmin.passwordUpdatedAt = new Date().toISOString();
               changed = true;
             }
             if (changed) {
+              existingAdmin.updatedAt = new Date().toISOString();
               localStorage.setItem(storageKey, JSON.stringify(parsed));
+              announceUsersSaved();
             }
             return existingAdmin;
           }
@@ -246,6 +362,7 @@ class UserStorage {
     try {
       const storageKey = getStorageKey();
       localStorage.setItem(storageKey, JSON.stringify(users));
+      announceUsersSaved();
     } catch (e) {
       console.error('[UserStorage] Failed to save users:', e);
     }
@@ -286,6 +403,7 @@ class UserStorage {
       name: data.name.trim(),
       role: data.role,
       password: data.password.trim(),
+      passwordUpdatedAt: new Date().toISOString(),
       permissions:
         data.role === 'admin' ? DEFAULT_ADMIN_PERMISSIONS : data.permissions,
       isActive: data.isActive ?? true,
@@ -345,7 +463,10 @@ class UserStorage {
       updatedAt: new Date().toISOString(),
     };
     // A password set here replaces the license-server hash
-    if (updates.password) delete updatedUser.passwordHash;
+    if (updates.password) {
+      delete updatedUser.passwordHash;
+      updatedUser.passwordUpdatedAt = updatedUser.updatedAt;
+    }
 
     users[index] = updatedUser;
     this.save(users);
@@ -371,6 +492,7 @@ class UserStorage {
 
     user.password = newPass.trim();
     delete user.passwordHash;
+    user.passwordUpdatedAt = new Date().toISOString();
     user.updatedAt = new Date().toISOString();
     this.save(users);
     void posApi.logActivity({ action: 'user.password', entity: 'Staff', entityId: userId, summary: `Password changed for ${user.name} (${user.username})` });
@@ -391,6 +513,8 @@ class UserStorage {
     }
 
     const filtered = users.filter((u) => u.id !== id);
+    // Remembered until the database copy (and the owner's devices) learn of the deletion
+    localStorage.setItem(deletedKey(), JSON.stringify(Array.from(new Set([...this.pendingDeletions(), id]))));
     this.save(filtered);
     void posApi.logActivity({ action: 'user.delete', entity: 'Staff', entityId: id, summary: `Staff account deleted: ${target.name} (${target.username})` });
     return true;

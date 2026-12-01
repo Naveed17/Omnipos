@@ -123,6 +123,8 @@ export interface PosApi {
   update: PosUpdateApi;
   /** The computer went to sleep ('suspend') or was locked ('lock-screen'). Returns an unsubscribe. */
   onSystemLock: (callback: (reason: 'suspend' | 'lock-screen') => void) => () => void;
+  /** The owner changed a staff account from an admin device (applied to the database copy). */
+  onStaffChanged: (callback: () => void) => () => void;
 }
 
 const posApi: PosApi = {
@@ -174,6 +176,13 @@ const posApi: PosApi = {
     ipcRenderer.on('app:system-lock', handler);
     return () => {
       ipcRenderer.removeListener('app:system-lock', handler);
+    };
+  },
+  onStaffChanged: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on('staff:changed', handler);
+    return () => {
+      ipcRenderer.removeListener('staff:changed', handler);
     };
   },
   update: {

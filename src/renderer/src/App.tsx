@@ -38,6 +38,7 @@ import { StockLockDialog, StockLockGate } from '@/features/inventory/StockLockGa
 import { makeStyles, Spinner, tokens } from '@fluentui/react-components';
 import { RemoteAdminApp } from '@/features/remote/RemoteAdminApp';
 import { AdminConnectView } from '@/features/remote/AdminConnectView';
+import { startStaffSync } from '@/features/auth/staffSync';
 
 import { getOrCreateBrowserHwid, getWebLicenseApiBase } from '@/lib/webLicense';
 import { resetTenantMeta } from '@/lib/api';
@@ -345,6 +346,11 @@ function PosApp({ onAdminConnect }: { onAdminConnect?: () => void }): React.JSX.
   useEffect(() => {
     void refreshGate();
   }, [refreshGate]);
+
+  // Staff accounts: keep this PC's list and the database copy (shared with the owner) in step
+  useEffect(() => {
+    if (gate?.state === 'ok') startStaffSync();
+  }, [gate?.state]);
 
   // Global F5 and Ctrl+R window refresh listener across all routes
   useEffect(() => {

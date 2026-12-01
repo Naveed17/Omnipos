@@ -504,6 +504,23 @@ export async function initializeDatabase(database: PrismaClient = getPrisma()): 
   await database.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BatchAllocation_movementId_idx" ON "BatchAllocation"("movementId")`);
   await database.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "VendorTransaction_vendorId_idx" ON "VendorTransaction"("vendorId")`);
 
+  await database.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "StaffUser" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "username" TEXT NOT NULL,
+      "name" TEXT NOT NULL,
+      "role" TEXT NOT NULL,
+      "permissions" TEXT NOT NULL DEFAULT '[]',
+      "isActive" BOOLEAN NOT NULL DEFAULT 1,
+      "phone" TEXT,
+      "passwordHash" TEXT,
+      "passwordUpdatedAt" DATETIME,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      "deletedAt" DATETIME
+    )
+  `);
+
   isInitialized = true;
 }
 
