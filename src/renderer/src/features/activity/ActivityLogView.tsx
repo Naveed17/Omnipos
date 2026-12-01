@@ -64,7 +64,15 @@ function periodRange(p: Period, from: string, to: string): { from?: string; to?:
 }
 
 const useStyles = makeStyles({
-  root: { display: 'flex', flexDirection: 'column', gap: '12px', padding: '0 24px 24px' },
+  root: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '12px',
+    padding: '0 24px 24px',
+    height: '100%',
+    boxSizing: 'border-box',
+    overflowY: 'auto',
+  },
   filters: {
     display: 'flex',
     flexWrap: 'wrap',
@@ -81,6 +89,8 @@ const useStyles = makeStyles({
     border: `1px solid ${tokens.colorNeutralStroke2}`,
     borderRadius: tokens.borderRadiusLarge,
     overflowX: 'auto',
+    // Keep full height so the page (not this box) scrolls vertically.
+    flexShrink: 0,
   },
   row: { cursor: 'pointer' },
   when: { whiteSpace: 'nowrap', color: tokens.colorNeutralForeground2 },
