@@ -573,6 +573,25 @@ export function StockInView(): React.JSX.Element {
     return null;
   }, [watchedProductId, watchedProductName, allProducts]);
 
+  /**
+   * Cost per stock unit of the item's latest purchase (supplier receipt, opening stock). The
+   * item's own costPrice is the weighted average of everything on hand, which is what profit
+   * uses, but suppliers quote the new price: the form starts from that one.
+   */
+  const lastPurchaseCostOf = React.useCallback(
+    (productId: string | undefined | null): number | null => {
+      if (!productId) return null;
+      let latest: StockMovement | null = null;
+      for (const m of movements) {
+        if (m.productId !== productId || m.type !== 'in' || !(Number(m.unitCost) > 0) || m.reversedAt) continue;
+        if (/return|reversal|count|adjust|correction/i.test(String(m.reason || ''))) continue;
+        if (!latest || new Date(m.date).getTime() > new Date(latest.date).getTime()) latest = m;
+      }
+      return latest ? Number(latest.unitCost) : null;
+    },
+    [movements]
+  );
+
   // Pack levels ↔ base unit for the selected product (e.g. 1 Carton = 10 Box = 100 Strip = 1000 Tablet)
   const conversion = React.useMemo(() => {
     if (!selectedProduct) return null;
@@ -1671,8 +1690,10 @@ export function StockInView(): React.JSX.Element {
                             }
                           }
                         }
-                        // Last purchase cost; a new item starts empty (the retail price is not a cost)
-                        form.setValue('unitPrice', Number(prod.costPrice) > 0 ? Number(prod.costPrice) : 0);
+                        // Last purchase price (falls back to the average cost); a new item starts
+                        // empty (the retail price is not a cost)
+                        const lastCost = lastPurchaseCostOf(prod.id);
+                        form.setValue('unitPrice', lastCost ?? (Number(prod.costPrice) > 0 ? Number(prod.costPrice) : 0));
                         // The stored cost is per stock unit, so a new item starts in the stock unit
                         form.setValue('receiveUnit', 'base');
                         baseCostRef.current = null;
@@ -1991,17 +2012,32 @@ export function StockInView(): React.JSX.Element {
             <Controller
               control={form.control}
               name="unitPrice"
-              render={({ field }) => (
-                <CustomInput
-                  label={receiveLevel ? `Cost / ${receiveLevel.unit} (PKR)` : 'Cost per unit (PKR)'}
-                  required
-                  type="number"
-                  step="any"
-                  placeholder="0"
-                  value={field.value !== undefined ? String(field.value) : ''}
-                  onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
-                />
-              )}
+              render={({ field }) => {
+                // Shown per the unit being received (e.g. per Carton when receiving cartons)
+                const factor = receiveLevel?.factor || 1;
+                const lastCost = selectedProduct ? lastPurchaseCostOf(selectedProduct.id) : null;
+                const avgCost = Number(selectedProduct?.costPrice) || 0;
+                const money = (n: number) => `PKR ${(Math.round(n * factor * 100) / 100).toLocaleString()}`;
+                return (
+                  <div>
+                    <CustomInput
+                      label={receiveLevel ? `Cost / ${receiveLevel.unit} (PKR)` : 'Cost per unit (PKR)'}
+                      required
+                      type="number"
+                      step="any"
+                      placeholder="0"
+                      value={field.value !== undefined ? String(field.value) : ''}
+                      onChange={(e) => field.onChange(e.target.value === '' ? undefined : Number(e.target.value))}
+                    />
+                    {selectedProduct && (lastCost !== null || avgCost > 0) && (
+                      <span style={{ display: 'block', marginTop: 4, fontSize: 12, color: tokens.colorNeutralForeground3 }}>
+                        {lastCost !== null ? `Last purchase ${money(lastCost)}` : 'No purchase yet'}
+                        {avgCost > 0 ? ` · Average cost on hand ${money(avgCost)}` : ''}
+                      </span>
+                    )}
+                  </div>
+                );
+              }}
             />
             <Controller
               control={form.control}
