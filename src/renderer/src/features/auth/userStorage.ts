@@ -284,7 +284,9 @@ class UserStorage {
       if (r.deletedAt) continue;
       const key = r.username.toLowerCase();
       const had = newest.get(key);
-      if (!had || ms(r.updatedAt) > ms(had.updatedAt)) newest.set(key, r);
+      // Prefer the account that can sign in (has a password), then the newest
+      const better = !had || (!!r.passwordHash !== !!had.passwordHash ? !!r.passwordHash : ms(r.updatedAt) > ms(had.updatedAt));
+      if (better) newest.set(key, r);
     }
     const live = [...newest.values()];
     if (!live.some((r) => r.role === 'admin' && r.isActive && r.passwordHash)) return false;
