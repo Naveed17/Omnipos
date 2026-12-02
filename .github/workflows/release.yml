@@ -35,6 +35,9 @@ jobs:
 
       - run: npm ci
 
+      # The Prisma client (and its types) must exist before the typecheck
+      - run: npm run prisma:generate
+
       - run: npm run typecheck
 
       # Build only. electron-builder's own publishing uploads files in parallel
