@@ -26,10 +26,21 @@ async function call(method: 'GET' | 'PUT', body?: unknown): Promise<any> {
   return res.json();
 }
 
+async function isOwnerPc(): Promise<boolean> {
+  try {
+    const s = await window.posApi?.cloud?.status();
+    return !!s?.enabled && s.role === 'owner';
+  } catch {
+    return false;
+  }
+}
+
 async function pull(): Promise<void> {
   try {
     const rows = (await call('GET')) as StoredStaffUser[];
-    userStorage.mergeFromStore(rows);
+    // Owner's PC: the same staff as the cashier PC; otherwise merge (newer copy wins per user)
+    if (await isOwnerPc()) userStorage.mirrorFromStore(rows);
+    else userStorage.mergeFromStore(rows);
   } catch (err) {
     console.warn('[StaffSync] pull:', err);
   }
@@ -66,6 +77,8 @@ export function startStaffSync(): void {
   started = true;
   window.addEventListener(USERS_SAVED_EVENT, schedulePush);
   window.posApi.onStaffChanged?.(() => void pull());
+  // Owner's PC: the copy of the cashier PC was updated (it may bring staff changes)
+  window.posApi.cloud?.onDataChanged?.(() => void pull());
   // Owner's changes first, then this PC's list (so a newer remote change is not overwritten)
   void pull().then(push);
 }

@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { getPrisma } from '../database/client';
 import { describeChange } from './activityLog';
 import { requestUser } from './routes';
+import { ownerStaffChanges } from './staffUsers';
 
 /**
  * Two PCs, one shop:
@@ -27,15 +28,20 @@ let sendOwnerChange: (change: { method: string; path: string; body: unknown; by:
 let sendDecision: (requestId: string, decision: 'approve' | 'reject', reason: string | null, by: string) => Promise<void> = async () => {
   throw new Error('Online sync is not running.');
 };
+let sendStaffChange: (user: unknown) => Promise<void> = async () => {
+  throw new Error('Online sync is not running.');
+};
 
 export function connectChangeRequests(hooks: {
   mode: () => PcMode;
   sendOwnerChange: typeof sendOwnerChange;
   sendDecision: typeof sendDecision;
+  sendStaffChange: typeof sendStaffChange;
 }): void {
   modeOf = hooks.mode;
   sendOwnerChange = hooks.sendOwnerChange;
   sendDecision = hooks.sendDecision;
+  sendStaffChange = hooks.sendStaffChange;
 }
 
 /**
@@ -92,8 +98,17 @@ export function changeGateMiddleware() {
 
     if (mode === 'owner') {
       if (OWNER_LOCAL.some((re) => re.test(req.path))) return next();
-      // This PC's own user list is not mirrored into the copy (the till's staff are)
-      if (req.path === '/api/staff-users') return res.json({ ok: true, changed: 0 });
+      // Staff list: the owner's edits (new user, password, role, removal) go to the till; the
+      // list here is then brought back from the till's copy
+      if (req.path === '/api/staff-users' && method === 'PUT') {
+        try {
+          const changes = await ownerStaffChanges(getPrisma(), req.body);
+          for (const user of changes) await sendStaffChange(user);
+          return res.json({ ok: true, changed: 0, sent: changes.length });
+        } catch (err: any) {
+          return res.status(503).json({ error: `Staff change not sent: ${err?.message || 'the online account cannot be reached'}.`, code: 'OWNER_OFFLINE' });
+        }
+      }
       if (OWNER_REFUSED.some((re) => re.test(req.path))) {
         return res.status(423).json({ error: "This is the owner's PC: billing happens on the cashier PC.", code: 'OWNER_PC_NO_BILLING' });
       }

@@ -161,6 +161,11 @@ export async function backfillOnce(db: PrismaClient): Promise<boolean> {
     done = [];
   }
   if (legacy === '1') done = Array.from(new Set([...done, ...FIRST_VERSION_ENTITIES]));
+  // Staff rows were first sent without password hashes: send them again once
+  if ((await readState(db, 'staffHashesSent')) !== '1') {
+    done = done.filter((e) => e !== 'staff_user');
+    await writeState(db, 'staffHashesSent', '1');
+  }
   const todo = SYNCED_TABLES.filter((t) => !done.includes(t.entity));
   if (!todo.length) return false;
   for (const t of todo) {

@@ -131,12 +131,13 @@ class HttpError extends Error {
   }
 }
 
-/** JSON-safe copy: BigInt → number, Date → ISO, big inline images and password hashes dropped. */
+/** JSON-safe copy: BigInt → number, Date → ISO, big inline images and plain passwords dropped. */
 function toJson(row: any): any {
   return JSON.parse(
     JSON.stringify(row, (k, v) => {
       if (typeof v === 'bigint') return Number(v);
-      if (k === 'imageBase64' || k === 'passwordHash' || k === 'password') return undefined;
+      // Staff password hashes (PBKDF2, salted) go to the owner's PC so the same logins work there
+      if (k === 'imageBase64' || k === 'password') return undefined;
       return v;
     })
   );
@@ -218,7 +219,7 @@ class CloudSyncClient {
   }
 
   /** Owner's PC: send a change or a decision to the till (through the online account). */
-  async sendOwnerCommand(type: 'api.call' | 'change.decide', payload: unknown): Promise<void> {
+  async sendOwnerCommand(type: 'api.call' | 'change.decide' | 'user.upsert', payload: unknown): Promise<void> {
     if (!this.isOwnerPc()) throw new Error("This is not the owner's PC.");
     const token = openToken(this.cfg.token);
     if (!token) throw new Error('This PC is not connected yet. Check Settings → Backup → Online sync.');
@@ -704,4 +705,5 @@ connectChangeRequests({
   mode: () => cloudSync.mode(),
   sendOwnerChange: (change) => cloudSync.sendOwnerCommand('api.call', change),
   sendDecision: (requestId, decision, reason, by) => cloudSync.sendOwnerCommand('change.decide', { requestId, decision, reason, by }),
+  sendStaffChange: (user) => cloudSync.sendOwnerCommand('user.upsert', { user }),
 });

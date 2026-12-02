@@ -88,8 +88,22 @@ export async function applyRemoteStaffUser(db: any, u: any): Promise<any> {
   if (!u || typeof u !== 'object') throw fail(400, 'No user in the change.');
   const id = u.id ? String(u.id) : `user_remote_${Date.now().toString(36)}${randomBytes(3).toString('hex')}`;
   const existing = await db.staffUser.findUnique({ where: { id } });
-  if (u.id && (!existing || existing.deletedAt)) throw fail(404, 'This staff account no longer exists on the cashier PC.');
-  if (!existing && !(typeof u.passwordHash === 'string' && HASH_RE.test(u.passwordHash))) throw fail(400, 'A new account needs a password.');
+  if (u.deleted === true) {
+    // Removed on the owner's PC. Already gone is fine (a repeated command).
+    if (!existing || existing.deletedAt) return { id, deleted: true };
+    if (existing.role === 'admin' && existing.isActive) {
+      const admins = await db.staffUser.count({ where: { role: 'admin', isActive: true, deletedAt: null, NOT: { id } } });
+      if (admins === 0) throw fail(409, 'This is the only active admin account; it cannot be removed.');
+    }
+    const now = new Date();
+    await db.staffUser.update({ where: { id }, data: { deletedAt: now, updatedAt: now, isActive: false } });
+    return { id, username: existing.username, deleted: true };
+  }
+  const hasHash = typeof u.passwordHash === 'string' && HASH_RE.test(u.passwordHash);
+  // An id with no account here: removed on the cashier PC, unless it is a new account made on
+  // the owner's PC (it comes with its own id and a password)
+  if (u.id && (existing?.deletedAt || (!existing && !hasHash))) throw fail(404, 'This staff account no longer exists on the cashier PC.');
+  if (!existing && !hasHash) throw fail(400, 'A new account needs a password.');
 
   const username = u.username !== undefined ? String(u.username).trim().toLowerCase() : existing?.username;
   if (!username) throw fail(400, 'Username is required.');
@@ -123,6 +137,50 @@ export async function applyRemoteStaffUser(db: any, u: any): Promise<any> {
   return { ...safe, passwordChanged: !!data.passwordHash };
 }
 
+/**
+ * Owner's PC: its staff list is a copy of the cashier PC's. Work out what the owner changed in
+ * the list the app sends (new, edited, new password, removed) as changes for the cashier PC.
+ */
+export async function ownerStaffChanges(db: any, body: any): Promise<any[]> {
+  const users = Array.isArray(body?.users) ? body.users : [];
+  const deletedIds: string[] = Array.isArray(body?.deletedIds) ? body.deletedIds.map(String) : [];
+  const rows = await db.staffUser.findMany();
+  // Until the cashier PC's list has arrived, this PC's own old users are not sent anywhere
+  if (!rows.length) return [];
+  const byId = new Map<string, any>(rows.map((r: any) => [r.id, r]));
+  const out: any[] = [];
+  for (const u of users) {
+    const id = String(u?.id || '');
+    if (!id || !u.username) continue;
+    const row = byId.get(id);
+    if (row?.deletedAt) continue;
+    const pwAt = time(u.passwordUpdatedAt);
+    const newPassword = !row || pwAt > time(row.passwordUpdatedAt);
+    let passwordHash: string | undefined;
+    if (newPassword) {
+      if (typeof u.passwordHash === 'string' && HASH_RE.test(u.passwordHash) && !u.password) passwordHash = u.passwordHash;
+      else if (typeof u.password === 'string' && u.password.trim()) passwordHash = hashStaffPassword(u.password.trim());
+    }
+    if (row && time(u.updatedAt) <= time(row.updatedAt) && !(passwordHash && passwordHash !== row.passwordHash)) continue;
+    if (!row && !passwordHash) continue;
+    out.push({
+      id,
+      username: String(u.username).trim().toLowerCase(),
+      name: String(u.name || u.username).trim(),
+      role: ROLES.includes(u.role) ? u.role : 'cashier',
+      permissions: Array.isArray(u.permissions) ? u.permissions : [],
+      isActive: u.isActive !== false,
+      ...(u.phone ? { phone: String(u.phone) } : {}),
+      ...(passwordHash && passwordHash !== row?.passwordHash ? { passwordHash } : {}),
+    });
+  }
+  for (const id of deletedIds) {
+    const row = byId.get(id);
+    if (row && !row.deletedAt) out.push({ id, deleted: true });
+  }
+  return out;
+}
+
 export function registerStaffUserRoutes(app: Express): void {
   app.get('/api/staff-users', async (_req: Request, res: Response) => {
     try {
@@ -140,6 +198,17 @@ export function registerStaffUserRoutes(app: Express): void {
       const deletedIds: string[] = Array.isArray(req.body?.deletedIds) ? req.body.deletedIds.map(String) : [];
       let changed = 0;
       for (const u of users) if (await upsertFromApp(db, u)) changed++;
+      // A user name belongs to one account: an older copy left behind (the admin made again
+      // when the license was activated again) is removed, so the owner's PC does not show it twice
+      for (const u of users) {
+        const username = String(u?.username || '').trim().toLowerCase();
+        if (!u?.id || !username) continue;
+        const r = await db.staffUser.updateMany({
+          where: { username, deletedAt: null, NOT: { id: String(u.id) } },
+          data: { deletedAt: new Date(), updatedAt: new Date(), isActive: false },
+        });
+        changed += r.count;
+      }
       for (const id of deletedIds) {
         const r = await db.staffUser.updateMany({ where: { id, deletedAt: null }, data: { deletedAt: new Date(), updatedAt: new Date(), isActive: false } });
         changed += r.count;

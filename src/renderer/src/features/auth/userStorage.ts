@@ -273,6 +273,58 @@ class UserStorage {
   }
 
   /**
+   * Owner's PC: the staff list is the cashier PC's list, exactly (same users, same passwords).
+   * Owner edits still on their way to the cashier PC are kept until its copy comes back. Skipped
+   * until that list has an active admin with a password, so this PC can never lock itself out.
+   */
+  mirrorFromStore(rows: StoredStaffUser[]): boolean {
+    // One account per user name (the newest), in case an old copy is still in the list
+    const newest = new Map<string, StoredStaffUser>();
+    for (const r of rows) {
+      if (r.deletedAt) continue;
+      const key = r.username.toLowerCase();
+      const had = newest.get(key);
+      if (!had || ms(r.updatedAt) > ms(had.updatedAt)) newest.set(key, r);
+    }
+    const live = [...newest.values()];
+    if (!live.some((r) => r.role === 'admin' && r.isActive && r.passwordHash)) return false;
+    const local = this.load();
+    const pendingDel = this.pendingDeletions();
+    const recent = Date.now() - 15 * 60_000;
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const next: AppUser[] = [];
+    for (const r of live) {
+      if (pendingDel.includes(r.id)) continue;
+      const mine = local.find((u) => u.id === r.id);
+      if (mine && ms(mine.updatedAt) > ms(r.updatedAt)) {
+        next.push(mine);
+        continue;
+      }
+      next.push({
+        id: r.id,
+        username: r.username,
+        name: r.name,
+        role: r.role,
+        password: '',
+        ...(r.passwordHash ? { passwordHash: r.passwordHash } : {}),
+        passwordUpdatedAt: r.passwordUpdatedAt || undefined,
+        permissions: r.role === 'admin' ? DEFAULT_ADMIN_PERMISSIONS : r.permissions,
+        isActive: r.isActive,
+        phone: r.phone || undefined,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      });
+    }
+    // A user just added here that the cashier PC has not applied yet
+    for (const u of local) {
+      if (!byId.has(u.id) && ms(u.createdAt) > recent && !next.some((n) => n.username.toLowerCase() === u.username.toLowerCase())) next.push(u);
+    }
+    if (JSON.stringify(next) === JSON.stringify(local)) return false;
+    this.save(next);
+    return true;
+  }
+
+  /**
    * Initializes or updates the Admin account for a specific license key.
    */
   initAdminForLicense(
