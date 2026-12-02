@@ -230,6 +230,28 @@ class CloudSyncClient {
   }
 
   /**
+   * Before sync turns on: which role this PC takes, decided without asking the user. A PC that
+   * already has a role keeps it; otherwise the first PC of the shop is the cashier PC (it has the
+   * data) and a PC that joins while the cashier PC is connected is the owner's PC.
+   */
+  async planRole(): Promise<{ role: PcRole; known: boolean; needsLogin: boolean }> {
+    const hasToken = !!this.cfg.token && this.cfg.phase !== 'revoked';
+    if (hasToken && this.cfg.deviceId && this.cfg.role) return { role: this.cfg.role, known: true, needsLogin: false };
+    const key = getSavedKey();
+    if (!key) throw new Error('Activate the license on this PC first.');
+    const out = await this.cloud<{ thisPc: string | null; cashierConnected: boolean }>('POST', '/devices/lookup', null, {
+      licenseKey: key,
+      fingerprint: getHardwareId(),
+    }).catch((err: HttpError) => {
+      if (err instanceof HttpError && err.status === 404) throw new Error('The online account is being updated. Try again in a few minutes.');
+      throw err;
+    });
+    if (out.thisPc === 'cashier-desktop') return { role: 'cashier', known: true, needsLogin: false };
+    if (out.thisPc === 'admin-desktop') return { role: 'owner', known: true, needsLogin: true };
+    return out.cashierConnected ? { role: 'owner', known: false, needsLogin: true } : { role: 'cashier', known: false, needsLogin: false };
+  }
+
+  /**
    * Turn sync on as the cashier PC (default) or as the owner's PC. The owner's PC needs the
    * license admin login, and its own shop data is replaced by the till's copy.
    */
@@ -238,8 +260,9 @@ class CloudSyncClient {
     const db = getPrisma();
     const roleChanged = (this.cfg.role || 'cashier') !== role;
     if (role === 'owner') {
-      if (!opts?.adminUsername || !opts?.adminPassword) throw new Error("Enter the license admin username and password for the owner's PC.");
-      this.ownerLogin = { username: opts.adminUsername, password: opts.adminPassword };
+      const registered = !roleChanged && !!this.cfg.token && this.cfg.phase !== 'revoked';
+      if (!registered && (!opts?.adminUsername || !opts?.adminPassword)) throw new Error("Enter the license admin username and password for the owner's PC.");
+      if (opts?.adminUsername && opts?.adminPassword) this.ownerLogin = { username: opts.adminUsername, password: opts.adminPassword };
       // The owner's PC never sends its own rows: it only keeps the till's copy
       await dropChangeJournalTriggers(db);
       await ensureStateTable(db);

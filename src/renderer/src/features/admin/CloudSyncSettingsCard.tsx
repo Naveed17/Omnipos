@@ -9,8 +9,6 @@ import {
   Input,
   MessageBar,
   MessageBarBody,
-  Radio,
-  RadioGroup,
   Spinner,
   Switch,
   Text,
@@ -58,7 +56,7 @@ export function CloudSyncSettingsCard(): React.JSX.Element | null {
   const [busy, setBusy] = useState<'toggle' | 'sync' | null>(null);
   const [error, setError] = useState('');
   const [setup, setSetup] = useState(false);
-  // No default: picking the wrong role on a PC replaces or sends the wrong data
+  // The app picks this PC's role; the owner's PC still signs in with the admin login
   const [role, setRole] = useState<PcRole | null>(null);
   const [user, setUser] = useState('admin');
   const [pass, setPass] = useState('');
@@ -81,13 +79,44 @@ export function CloudSyncSettingsCard(): React.JSX.Element | null {
   // Web build / older preload: online sync runs only in the desktop app
   if (!cloud) return null;
 
-  const turnOn = async () => {
-    if (!role) return;
-    if (role === 'owner') {
+  /** Switch turned on: the app works out whether this is the cashier PC or the owner's PC. */
+  const start = async () => {
+    setBusy('toggle');
+    setError('');
+    try {
+      const plan = await cloud.planRole();
+      setRole(plan.role);
+      if (plan.role === 'owner' && plan.needsLogin) {
+        setSetup(true);
+        return;
+      }
+      if (plan.role === 'cashier' && !plan.known) {
+        setBusy(null);
+        const ok = await confirm({
+          title: 'Make this the cashier PC?',
+          message:
+            "No cashier PC is connected for this shop yet, so this PC becomes the cashier PC: sales happen here and its data is sent to your online account.\n\nIf this is the owner's PC, cancel and turn sync on at the cashier PC first.",
+          confirmLabel: 'Turn on',
+        });
+        if (!ok) return;
+        setBusy('toggle');
+      }
+      await turnOn(plan.role);
+    } catch (err: any) {
+      setError(err?.message || 'Could not turn on online sync.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const turnOn = async (pcRole: PcRole | null = role) => {
+    if (!pcRole) return;
+    const role = pcRole;
+    if (role === 'owner' && setup) {
       const ok = await confirm({
         title: "Make this the owner's PC?",
         message:
-          "This PC's own sales, stock and other shop data are replaced by a copy of the cashier PC, kept up to date every minute. Billing and changes stay on the cashier PC for now.",
+          "The shop's cashier PC is already connected, so this PC becomes the owner's PC: its own sales, stock and other shop data are replaced by a copy of the cashier PC, kept up to date every minute. Cashier changes to stock, items and settings wait for your approval here.",
         confirmLabel: "Make owner's PC",
         intent: 'danger',
       });
@@ -96,7 +125,7 @@ export function CloudSyncSettingsCard(): React.JSX.Element | null {
     setBusy('toggle');
     setError('');
     try {
-      const next = await cloud.enable(role === 'owner' ? { role, adminUsername: user.trim(), adminPassword: pass } : { role });
+      const next = await cloud.enable(role === 'owner' && setup ? { role, adminUsername: user.trim(), adminPassword: pass } : { role });
       setStatus(next);
       setSetup(false);
       setPass('');
@@ -228,7 +257,7 @@ export function CloudSyncSettingsCard(): React.JSX.Element | null {
               ) : (
                 <Switch
                   checked={enabled || setup}
-                  onChange={(_, d) => (d.checked ? setSetup(true) : enabled ? void turnOff() : setSetup(false))}
+                  onChange={(_, d) => (d.checked ? void start() : enabled ? void turnOff() : (setSetup(false), setRole(null)))}
                   aria-label="Sync this PC online"
                 />
               )}
@@ -236,18 +265,12 @@ export function CloudSyncSettingsCard(): React.JSX.Element | null {
 
             {setup && !enabled && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <Field label="This PC is">
-                  <RadioGroup value={role ?? ''} onChange={(_, d) => setRole(d.value as PcRole)}>
-                    <Radio value="cashier" label="Cashier PC: sales happen here; its data is sent to the owner's PC" />
-                    <Radio value="owner" label="Owner's PC: the same Omnipos with a copy of the cashier PC's data" />
-                  </RadioGroup>
-                </Field>
                 {role === 'owner' && (
                   <>
                     <MessageBar intent="warning">
                       <MessageBarBody>
-                        This PC's own shop data will be replaced by the cashier PC's. Sign in with the license admin login to
-                        confirm it is the owner.
+                        The shop's cashier PC is already connected, so this PC becomes the owner's PC. Sign in with the
+                        admin login; this PC's own shop data will be replaced by the cashier PC's.
                       </MessageBarBody>
                     </MessageBar>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
@@ -267,7 +290,7 @@ export function CloudSyncSettingsCard(): React.JSX.Element | null {
                   <Button
                     appearance="primary"
                     disabled={busy !== null || !role || (role === 'owner' && (!user.trim() || !pass))}
-                    onClick={() => void turnOn()}
+                    onClick={() => void turnOn(role)}
                   >
                     Turn on
                   </Button>

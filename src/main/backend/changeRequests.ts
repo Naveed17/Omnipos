@@ -113,7 +113,8 @@ export function changeGateMiddleware() {
       }
     }
 
-    if (mode === 'cashier-approval' && inScope(method, req.path)) {
+    // The admin (the owner) signed in on the cashier PC needs nobody's approval
+    if (mode === 'cashier-approval' && inScope(method, req.path) && requestUser(req)?.role !== 'admin') {
       try {
         const reqRow = await holdForApproval(req);
         notifyApp();

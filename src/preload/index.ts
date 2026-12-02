@@ -123,6 +123,8 @@ export interface PosApi {
     enable: (opts?: { role?: 'cashier' | 'owner'; adminUsername?: string; adminPassword?: string }) => Promise<PosCloudSyncStatus>;
     /** Owner's PC: the copy was updated (screens should reload their data). */
     onDataChanged: (callback: () => void) => () => void;
+    /** Which role this PC takes when sync turns on (decided by the app, not the user). */
+    planRole: () => Promise<{ role: 'cashier' | 'owner'; known: boolean; needsLogin: boolean }>;
     disable: () => Promise<PosCloudSyncStatus>;
     syncNow: () => Promise<PosCloudSyncStatus>;
   };
@@ -188,6 +190,7 @@ const posApi: PosApi = {
         ipcRenderer.removeListener('cloud:data-changed', handler);
       };
     },
+    planRole: () => ipcRenderer.invoke('cloud:plan-role'),
     disable: () => ipcRenderer.invoke('cloud:disable'),
     syncNow: () => ipcRenderer.invoke('cloud:sync-now'),
   },
