@@ -14,7 +14,11 @@ import { cloudSync } from './cloud/cloudSync';
 import { initAutoUpdater } from './updater';
 
 app.setName('Omnipos');
-app.setPath('userData', join(app.getPath('appData'), 'Omnipos'));
+// Development only: OMNIPOS_USER_DATA runs a second copy with its own data (license, database,
+// online sync), e.g. the owner's PC next to the till on one machine. Installed builds always
+// use the normal folder.
+const devUserData = !app.isPackaged ? process.env.OMNIPOS_USER_DATA : undefined;
+app.setPath('userData', devUserData || join(app.getPath('appData'), 'Omnipos'));
 
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
