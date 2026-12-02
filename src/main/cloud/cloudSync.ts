@@ -1,13 +1,16 @@
-import { app, safeStorage } from 'electron';
+import { app, BrowserWindow, safeStorage } from 'electron';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getPrisma } from '../database/client';
 import { getDeviceName, getHardwareId, getLicenseApiBase, getSavedKey } from '../license/license.ipc';
 import {
-  SYNCED_TABLES,
   backfillOnce,
   dropChangeJournalTriggers,
   ensureChangeJournal,
+  ensureStateTable,
+  requeue,
+  resetBackfill,
+  syncedTable,
   pendingJournalCount,
   pruneJournal,
   readJournal,
@@ -15,6 +18,7 @@ import {
   writeState,
   type SyncedEntity,
 } from './changeJournal';
+import { applyFeed, clearLocalShopData, type FeedRecord } from './replica';
 
 /**
  * Cloud sync for the till (role cashier-desktop). Runs in the Electron main process:
@@ -29,8 +33,14 @@ import {
 
 export type CloudSyncPhase = 'off' | 'no-license' | 'registering' | 'pending-approval' | 'active' | 'revoked' | 'error';
 
+/** cashier: the till (sales, the shop's data lives here). owner: the owner's PC, a copy of it. */
+export type PcRole = 'cashier' | 'owner';
+
 export interface CloudSyncStatus {
   enabled: boolean;
+  role: PcRole;
+  /** Owner's PC: when the copy was last brought up to date */
+  lastPullAt: string | null;
   phase: CloudSyncPhase;
   deviceId: string | null;
   deviceName: string | null;
@@ -43,6 +53,7 @@ export interface CloudSyncStatus {
 
 interface StoredConfig {
   enabled: boolean;
+  role?: PcRole;
   licenseKey?: string;
   deviceId?: string;
   deviceName?: string;
@@ -51,7 +62,9 @@ interface StoredConfig {
   phase?: CloudSyncPhase;
 }
 
-const ROLE = 'cashier-desktop';
+const DEVICE_ROLE: Record<PcRole, string> = { cashier: 'cashier-desktop', owner: 'admin-desktop' };
+const PULL_PAGE = 1000;
+const MAX_PULL_PAGES = 30; // per cycle: 30,000 rows; a first copy of a bigger shop continues next minute
 const INTERVAL_MS = 60_000;
 const MAX_BACKOFF_MS = 10 * 60_000;
 const PUSH_BATCH = 200;
@@ -134,8 +147,12 @@ class CloudSyncClient {
   private nextRunAt = 0;
   private lastReportAt = 0;
   private commandAttempts = new Map<string, number>();
+  /** Owner's PC: the license admin login, kept in memory only until the PC is registered */
+  private ownerLogin: { username: string; password: string } | null = null;
   private state: CloudSyncStatus = {
     enabled: false,
+    role: 'cashier',
+    lastPullAt: null,
     phase: 'off',
     deviceId: null,
     deviceName: null,
@@ -164,16 +181,37 @@ class CloudSyncClient {
   }
 
   status(): CloudSyncStatus {
-    return { ...this.state, enabled: this.cfg.enabled };
+    return { ...this.state, enabled: this.cfg.enabled, role: this.cfg.role || 'cashier' };
   }
 
-  async enable(): Promise<CloudSyncStatus> {
-    // Re-enabling after a pause re-sends everything once (unchanged rows are skipped server side)
+  /** This PC is the owner's copy: no sales, no local changes (they are made on the till). */
+  isOwnerPc(): boolean {
+    return this.cfg.enabled && this.cfg.role === 'owner';
+  }
+
+  /**
+   * Turn sync on as the cashier PC (default) or as the owner's PC. The owner's PC needs the
+   * license admin login, and its own shop data is replaced by the till's copy.
+   */
+  async enable(opts?: { role?: PcRole; adminUsername?: string; adminPassword?: string }): Promise<CloudSyncStatus> {
+    const role: PcRole = opts?.role === 'owner' ? 'owner' : 'cashier';
     const db = getPrisma();
-    await ensureChangeJournal(db);
-    await writeState(db, 'backfilled', '0');
-    // A removed device asks again (it will wait for the admin's approval)
-    this.cfg = { ...this.cfg, enabled: true, ...(this.cfg.phase === 'revoked' ? { token: undefined, phase: undefined } : {}) };
+    const roleChanged = (this.cfg.role || 'cashier') !== role;
+    if (role === 'owner') {
+      if (!opts?.adminUsername || !opts?.adminPassword) throw new Error("Enter the license admin username and password for the owner's PC.");
+      this.ownerLogin = { username: opts.adminUsername, password: opts.adminPassword };
+      // The owner's PC never sends its own rows: it only keeps the till's copy
+      await dropChangeJournalTriggers(db);
+      await ensureStateTable(db);
+      await writeState(db, 'pullCursor', '0');
+    } else {
+      // Re-enabling after a pause re-sends everything once (unchanged rows are skipped server side)
+      await ensureChangeJournal(db);
+      await resetBackfill(db);
+    }
+    // A removed device (or a role change) registers again
+    const fresh = roleChanged || this.cfg.phase === 'revoked';
+    this.cfg = { ...this.cfg, enabled: true, role, ...(fresh ? { token: undefined, phase: undefined, deviceId: undefined } : {}) };
     writeConfig(this.cfg);
     this.state.phase = 'registering';
     this.failures = 0;
@@ -218,6 +256,17 @@ class CloudSyncClient {
         return;
       }
       const db = getPrisma();
+      if (this.cfg.role === 'owner') {
+        const ownerToken = await this.ensureRegistered(key);
+        if (!ownerToken) return;
+        await this.pullCopy(ownerToken);
+        this.state.lastSyncAt = new Date().toISOString();
+        this.state.lastError = null;
+        this.state.phase = 'active';
+        this.state.message = null;
+        this.failures = 0;
+        return;
+      }
       await ensureChangeJournal(db);
 
       const token = await this.ensureRegistered(key);
@@ -292,14 +341,21 @@ class CloudSyncClient {
     let token = this.cfg.licenseKey === licenseKey ? openToken(this.cfg.token) : null;
     if (!token) {
       this.state.phase = 'registering';
+      const role: PcRole = this.cfg.role || 'cashier';
+      if (role === 'owner' && !this.ownerLogin) {
+        this.state.message = "Turn Online sync off and on again with the license admin login to connect the owner's PC.";
+        return null;
+      }
       const out = await this.cloud<any>('POST', '/devices/register', null, {
         licenseKey,
-        role: ROLE,
+        role: DEVICE_ROLE[role],
         fingerprint: getHardwareId(),
         name: getDeviceName(),
         platform: process.platform,
         appVersion: app.getVersion(),
+        ...(role === 'owner' ? { adminUsername: this.ownerLogin!.username, adminPassword: this.ownerLogin!.password } : {}),
       });
+      this.ownerLogin = null;
       token = String(out.token);
       this.cfg = {
         ...this.cfg,
@@ -344,14 +400,15 @@ class CloudSyncClient {
       }
       const changes: { entity: string; id: string; data?: unknown; deleted?: boolean }[] = [];
       for (const [entity, ids] of idsByEntity) {
-        const meta = SYNCED_TABLES.find((t) => t.entity === entity);
+        const meta = syncedTable(entity);
         if (!meta) continue;
+        const idField = meta.idField || 'id';
         const delegate = (db as any)[meta.model];
         const rows: any[] = await delegate.findMany({
-          where: { id: { in: Array.from(ids) } },
+          where: { [idField]: { in: Array.from(ids) } },
           ...(entity === 'order' ? { include: { lines: true } } : {}),
         });
-        const found = new Map(rows.map((r) => [String(r.id), r]));
+        const found = new Map(rows.map((r) => [String(r[idField]), r]));
         for (const id of ids) {
           const row = found.get(id);
           changes.push(row ? { entity, id, data: toJson(row) } : { entity, id, deleted: true });
@@ -360,7 +417,11 @@ class CloudSyncClient {
 
       if (changes.length) {
         const out = await this.cloud<any>('POST', '/sync/push', token, { changes });
-        if (Array.isArray(out.rejected) && out.rejected.length) console.warn('[CloudSync] rejected:', out.rejected.slice(0, 5));
+        const rejected: { entity?: string; id?: string; error?: string }[] = Array.isArray(out.rejected) ? out.rejected : [];
+        if (rejected.length) console.warn('[CloudSync] rejected:', rejected.slice(0, 5));
+        // A type the server does not know yet (it is older than this app): send again later
+        const unknown = rejected.filter((r) => r.error === 'unknown entity' && r.entity && r.id);
+        if (unknown.length) await requeue(db, unknown.map((r) => ({ entity: r.entity!, id: r.id! })));
       }
       cursor = lastSeq;
       await writeState(db, 'pushCursor', String(cursor));
@@ -369,6 +430,54 @@ class CloudSyncClient {
       if (entries.length < PUSH_BATCH) break;
     }
     return total;
+  }
+
+  /**
+   * Owner's PC: brings this PC's database up to the till's copy, from the cloud feed in order.
+   * The first time, this PC's own shop data is cleared and the whole copy is collected before it
+   * is applied (so items arrive before the sales that point to them).
+   */
+  private async pullCopy(token: string): Promise<void> {
+    const db = getPrisma();
+    await ensureStateTable(db);
+    await dropChangeJournalTriggers(db);
+    let cursor = Number((await readState(db, 'pullCursor')) || 0);
+    const first = cursor === 0;
+    const pages: FeedRecord[][] = [];
+    let staffChanged = false;
+    let total = 0;
+    for (let page = 0; page < MAX_PULL_PAGES; page++) {
+      const out = await this.cloud<{ records: FeedRecord[]; cursor: number }>('GET', `/admin/records?after=${cursor}&limit=${PULL_PAGE}`, token);
+      const records = out.records || [];
+      if (!records.length) break;
+      cursor = out.cursor;
+      if (first) {
+        pages.push(records);
+      } else {
+        const res = await applyFeed(db, records);
+        staffChanged ||= res.staffChanged;
+        total += res.applied;
+        if (res.failed.length) console.warn('[CloudSync] copy: rows not applied', res.failed.slice(0, 5));
+        await writeState(db, 'pullCursor', String(cursor));
+      }
+      if (records.length < PULL_PAGE) break;
+    }
+    if (first && pages.length) {
+      await clearLocalShopData(db);
+      const res = await applyFeed(db, pages.flat());
+      staffChanged ||= res.staffChanged;
+      total += res.applied;
+      if (res.failed.length) console.warn('[CloudSync] first copy: rows not applied', res.failed.slice(0, 5));
+      await writeState(db, 'pullCursor', String(cursor));
+    }
+    this.state.lastPullAt = new Date().toISOString();
+    if (total > 0) {
+      // Screens reload their data; staff logins are merged into this PC's list
+      for (const w of BrowserWindow.getAllWindows()) {
+        w.webContents.send('cloud:data-changed');
+        if (staffChanged) w.webContents.send('staff:changed');
+      }
+    }
   }
 
   /** Today's (and yesterday's, for late sales) P&L as the till computes it. */

@@ -37,6 +37,7 @@ import { StockLockProvider, useStockLock } from '@/features/inventory/StockLockC
 import { StockLockDialog, StockLockGate } from '@/features/inventory/StockLockGate';
 import { makeStyles, Spinner, tokens } from '@fluentui/react-components';
 import { RemoteAdminApp } from '@/features/remote/RemoteAdminApp';
+import { OwnerPcBanner } from '@/features/admin/OwnerPcBanner';
 import { AdminConnectView } from '@/features/remote/AdminConnectView';
 import { startStaffSync } from '@/features/auth/staffSync';
 
@@ -156,8 +157,11 @@ function ProtectedShellLayout(): React.JSX.Element {
       <div className={styles.shellLayout}>
         <PendingSalesResync />
         <FluentSidebar />
-        <main className={styles.mainContent}>
-          <Outlet />
+        <main className={styles.mainContent} style={{ display: 'flex', flexDirection: 'column' }}>
+          <OwnerPcBanner />
+          <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+            <Outlet />
+          </div>
         </main>
         <GlobalReceiveDelivery
           isOpen={isGlobalGrnOpen}

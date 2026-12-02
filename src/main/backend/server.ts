@@ -5,6 +5,7 @@ import { networkInterfaces } from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { registerRoutes } from './routes';
 import { registerStaffUserRoutes } from './staffUsers';
+import { cloudSync } from '../cloud/cloudSync';
 import { activityLogMiddleware, registerActivityLogRoutes } from './activityLog';
 import { getImagesRoot } from '../backup/images-paths';
 
@@ -37,6 +38,9 @@ async function listen(httpServer: HttpServer, port: number, host: string): Promi
   });
 }
 
+/** Local-only actions the owner's PC may still do (its own activity notes, its own stock-lock PIN). */
+const OWNER_PC_ALLOWED = [/^\/api\/activity-log$/, /^\/api\/stock-lock/];
+
 export async function startBackendServer(port = 0, isLan = false): Promise<BackendServer> {
   const app: Express = express();
   const host = isLan ? '0.0.0.0' : '127.0.0.1';
@@ -54,6 +58,17 @@ export async function startBackendServer(port = 0, isLan = false): Promise<Backe
   });
 
   app.use('/images', express.static(getImagesRoot()));
+
+  // The owner's PC is a copy of the till: sales and changes are made on the cashier PC
+  // (owner changes travel to it as requests in the next step). Reading stays open.
+  app.use((req, res, next) => {
+    if (!cloudSync.isOwnerPc() || ['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+    if (!req.path.startsWith('/api/') || OWNER_PC_ALLOWED.some((re) => re.test(req.path))) return next();
+    res.status(423).json({
+      error: "This is the owner's PC (a copy of the shop). Sales and changes are made on the cashier PC for now.",
+      code: 'OWNER_PC_READ_ONLY',
+    });
+  });
 
   // Who did what: every change through the API is logged once it has been answered
   app.use(activityLogMiddleware());

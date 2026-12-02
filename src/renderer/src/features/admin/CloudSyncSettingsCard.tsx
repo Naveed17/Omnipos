@@ -5,17 +5,22 @@ import {
   Body1,
   Button,
   Caption1,
+  Field,
+  Input,
   MessageBar,
   MessageBarBody,
+  Radio,
+  RadioGroup,
   Spinner,
   Switch,
   Text,
 } from '@fluentui/react-components';
 import { ArrowSync20Regular, CloudSync24Regular } from '@fluentui/react-icons';
-import { useAppToast } from '../../context/AppNotificationContext';
+import { useAppToast, useConfirmDialog } from '../../context/AppNotificationContext';
 import { useAdminSettingsStyles } from './adminSettings.styles';
 
 type PosCloudSyncStatus = Awaited<ReturnType<NonNullable<Window['posApi']>['cloud']['status']>>;
+type PcRole = 'cashier' | 'owner';
 
 type BadgeColor = 'success' | 'informative' | 'warning' | 'danger' | 'subtle';
 
@@ -41,16 +46,21 @@ function timeAgo(iso: string | null): string {
 }
 
 /**
- * Admin Settings → Backup: online sync of this till with the owner's admin devices
- * (admin PC / phone). Off until switched on; the till keeps working offline either way.
+ * Admin Settings → Backup: online sync between the shop's two PCs. The cashier PC (where sales
+ * happen) sends its data; the owner's PC runs the same Omnipos and keeps a copy of it.
  */
 export function CloudSyncSettingsCard(): React.JSX.Element | null {
   const styles = useAdminSettingsStyles();
   const { notifySuccess } = useAppToast();
+  const confirm = useConfirmDialog();
   const cloud = typeof window !== 'undefined' ? window.posApi?.cloud : undefined;
   const [status, setStatus] = useState<PosCloudSyncStatus | null>(null);
   const [busy, setBusy] = useState<'toggle' | 'sync' | null>(null);
   const [error, setError] = useState('');
+  const [setup, setSetup] = useState(false);
+  const [role, setRole] = useState<PcRole>('cashier');
+  const [user, setUser] = useState('admin');
+  const [pass, setPass] = useState('');
 
   const refresh = useCallback(async () => {
     if (!cloud) return;
@@ -70,16 +80,42 @@ export function CloudSyncSettingsCard(): React.JSX.Element | null {
   // Web build / older preload: online sync runs only in the desktop app
   if (!cloud) return null;
 
-  const toggle = async (on: boolean) => {
+  const turnOn = async () => {
+    if (role === 'owner') {
+      const ok = await confirm({
+        title: "Make this the owner's PC?",
+        message:
+          "This PC's own sales, stock and other shop data are replaced by a copy of the cashier PC, kept up to date every minute. Billing and changes stay on the cashier PC for now.",
+        confirmLabel: "Make owner's PC",
+        intent: 'danger',
+      });
+      if (!ok) return;
+    }
     setBusy('toggle');
     setError('');
     try {
-      const next = on ? await cloud.enable() : await cloud.disable();
+      const next = await cloud.enable(role === 'owner' ? { role, adminUsername: user.trim(), adminPassword: pass } : { role });
       setStatus(next);
-      if (!on) notifySuccess('Online sync is off. This till keeps working offline as before.');
-      else if (next.phase === 'active') notifySuccess('Online sync is on. This till is connected.');
+      setSetup(false);
+      setPass('');
+      if (next.phase === 'active') {
+        notifySuccess(role === 'owner' ? "Owner's PC connected. The shop's data is being copied." : 'Online sync is on. This till is connected.');
+      }
     } catch (err: any) {
-      setError(err?.message || 'Could not change online sync.');
+      setError(err?.message || 'Could not turn on online sync.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const turnOff = async () => {
+    setBusy('toggle');
+    setError('');
+    try {
+      setStatus(await cloud.disable());
+      notifySuccess('Online sync is off. This PC keeps working offline as before.');
+    } catch (err: any) {
+      setError(err?.message || 'Could not turn off online sync.');
     } finally {
       setBusy(null);
     }
@@ -99,6 +135,7 @@ export function CloudSyncSettingsCard(): React.JSX.Element | null {
 
   const phase = status ? PHASE_LABEL[status.phase] : null;
   const enabled = !!status?.enabled;
+  const isOwner = enabled && status?.role === 'owner';
 
   return (
     <div className={styles.card}>
@@ -115,10 +152,15 @@ export function CloudSyncSettingsCard(): React.JSX.Element | null {
                   {phase.text}
                 </Badge>
               )}
+              {enabled && (
+                <Badge appearance="outline" color="informative" className={styles.headerBadge}>
+                  {isOwner ? "Owner's PC" : 'Cashier PC'}
+                </Badge>
+              )}
             </div>
             <Caption1 className={styles.headerSubtitle}>
-              Sends this till's sales, stock, expenses, khata and activity to your online account, so the admin can see
-              daily reports and manage stock from another PC or the phone. Sales never wait for the internet.
+              Keeps the shop's two PCs in step through your online account: the cashier PC (sales happen here) sends its
+              data, and the owner's PC runs the same Omnipos with a copy of it. Sales never wait for the internet.
             </Caption1>
           </div>
         </div>
@@ -148,21 +190,24 @@ export function CloudSyncSettingsCard(): React.JSX.Element | null {
             {status?.phase === 'pending-approval' && (
               <MessageBar intent="warning">
                 <MessageBarBody>
-                  Another cashier PC is already connected to this account. Approve this PC from the admin's PC or phone
-                  (it will replace the old one). Each account can have one cashier PC, one admin PC and one admin phone.
+                  Another PC already has this role for the shop. Approve this PC from the owner's PC (it will replace the old
+                  one).
                 </MessageBarBody>
               </MessageBar>
             )}
             {status?.phase === 'revoked' && (
               <MessageBar intent="error">
-                <MessageBarBody>
-                  The admin removed this PC from the online account. Turn sync off and on again to ask for approval.
-                </MessageBarBody>
+                <MessageBarBody>This PC was removed from the online account. Turn sync off and on again to connect it again.</MessageBarBody>
               </MessageBar>
             )}
             {status?.phase === 'no-license' && (
               <MessageBar intent="warning">
                 <MessageBarBody>Activate the license on this PC first.</MessageBarBody>
+              </MessageBar>
+            )}
+            {status?.message && status.phase === 'registering' && (
+              <MessageBar intent="warning">
+                <MessageBarBody>{status.message}</MessageBarBody>
               </MessageBar>
             )}
             {status?.lastError && status.phase !== 'revoked' && (
@@ -173,17 +218,60 @@ export function CloudSyncSettingsCard(): React.JSX.Element | null {
 
             <div className={styles.switchRow}>
               <div className={styles.switchLabel}>
-                <Text className={styles.switchRowTitle}>Sync this till online</Text>
-                <Caption1 className={styles.switchRowDesc}>
-                  Runs in the background every minute. The first sync sends all existing records once.
-                </Caption1>
+                <Text className={styles.switchRowTitle}>Sync this PC online</Text>
+                <Caption1 className={styles.switchRowDesc}>Runs in the background every minute.</Caption1>
               </div>
               {busy === 'toggle' ? (
                 <Spinner size="tiny" />
               ) : (
-                <Switch checked={enabled} onChange={(_, d) => void toggle(d.checked)} aria-label="Sync this till online" />
+                <Switch
+                  checked={enabled || setup}
+                  onChange={(_, d) => (d.checked ? setSetup(true) : enabled ? void turnOff() : setSetup(false))}
+                  aria-label="Sync this PC online"
+                />
               )}
             </div>
+
+            {setup && !enabled && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <Field label="This PC is">
+                  <RadioGroup value={role} onChange={(_, d) => setRole(d.value as PcRole)}>
+                    <Radio value="cashier" label="Cashier PC: sales happen here; its data is sent to the owner's PC" />
+                    <Radio value="owner" label="Owner's PC: the same Omnipos with a copy of the cashier PC's data" />
+                  </RadioGroup>
+                </Field>
+                {role === 'owner' && (
+                  <>
+                    <MessageBar intent="warning">
+                      <MessageBarBody>
+                        This PC's own shop data will be replaced by the cashier PC's. Sign in with the license admin login to
+                        confirm it is the owner.
+                      </MessageBarBody>
+                    </MessageBar>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
+                      <Field label="Admin username" required>
+                        <Input value={user} onChange={(_, d) => setUser(d.value)} autoComplete="username" />
+                      </Field>
+                      <Field label="Admin password" required>
+                        <Input type="password" value={pass} onChange={(_, d) => setPass(d.value)} autoComplete="current-password" />
+                      </Field>
+                    </div>
+                  </>
+                )}
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                  <Button onClick={() => setSetup(false)} disabled={busy !== null}>
+                    Cancel
+                  </Button>
+                  <Button
+                    appearance="primary"
+                    disabled={busy !== null || (role === 'owner' && (!user.trim() || !pass))}
+                    onClick={() => void turnOn()}
+                  >
+                    Turn on
+                  </Button>
+                </div>
+              </div>
+            )}
 
             {enabled && status && (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px' }}>
@@ -192,17 +280,21 @@ export function CloudSyncSettingsCard(): React.JSX.Element | null {
                   <Text className={styles.switchRowTitle}>{status.deviceName || '—'}</Text>
                 </div>
                 <div className={styles.headerTextCol}>
-                  <Caption1 className={styles.switchRowDesc}>Last sync</Caption1>
-                  <Text className={styles.switchRowTitle}>{timeAgo(status.lastSyncAt)}</Text>
+                  <Caption1 className={styles.switchRowDesc}>{isOwner ? 'Copy updated' : 'Last sync'}</Caption1>
+                  <Text className={styles.switchRowTitle}>{timeAgo(isOwner ? status.lastPullAt : status.lastSyncAt)}</Text>
                 </div>
-                <div className={styles.headerTextCol}>
-                  <Caption1 className={styles.switchRowDesc}>Waiting to send</Caption1>
-                  <Text className={styles.switchRowTitle}>{status.pendingChanges.toLocaleString()} changes</Text>
-                </div>
-                <div className={styles.headerTextCol}>
-                  <Caption1 className={styles.switchRowDesc}>Admin changes applied</Caption1>
-                  <Text className={styles.switchRowTitle}>{status.commandsApplied.toLocaleString()}</Text>
-                </div>
+                {!isOwner && (
+                  <>
+                    <div className={styles.headerTextCol}>
+                      <Caption1 className={styles.switchRowDesc}>Waiting to send</Caption1>
+                      <Text className={styles.switchRowTitle}>{status.pendingChanges.toLocaleString()} changes</Text>
+                    </div>
+                    <div className={styles.headerTextCol}>
+                      <Caption1 className={styles.switchRowDesc}>Owner changes applied</Caption1>
+                      <Text className={styles.switchRowTitle}>{status.commandsApplied.toLocaleString()}</Text>
+                    </div>
+                  </>
+                )}
               </div>
             )}
           </>

@@ -38,6 +38,9 @@ export interface PosPinResult {
 
 export interface PosCloudSyncStatus {
   enabled: boolean;
+  /** cashier: the till; owner: the owner's PC, a copy of the till */
+  role: 'cashier' | 'owner';
+  lastPullAt: string | null;
   phase: 'off' | 'no-license' | 'registering' | 'pending-approval' | 'active' | 'revoked' | 'error';
   deviceId: string | null;
   deviceName: string | null;
@@ -117,7 +120,9 @@ export interface PosApi {
   /** Online sync of this till with the owner's admin devices (off until enabled). */
   cloud: {
     status: () => Promise<PosCloudSyncStatus>;
-    enable: () => Promise<PosCloudSyncStatus>;
+    enable: (opts?: { role?: 'cashier' | 'owner'; adminUsername?: string; adminPassword?: string }) => Promise<PosCloudSyncStatus>;
+    /** Owner's PC: the copy was updated (screens should reload their data). */
+    onDataChanged: (callback: () => void) => () => void;
     disable: () => Promise<PosCloudSyncStatus>;
     syncNow: () => Promise<PosCloudSyncStatus>;
   };
@@ -173,7 +178,14 @@ const posApi: PosApi = {
   },
   cloud: {
     status: () => ipcRenderer.invoke('cloud:status'),
-    enable: () => ipcRenderer.invoke('cloud:enable'),
+    enable: (opts) => ipcRenderer.invoke('cloud:enable', opts),
+    onDataChanged: (callback) => {
+      const handler = () => callback();
+      ipcRenderer.on('cloud:data-changed', handler);
+      return () => {
+        ipcRenderer.removeListener('cloud:data-changed', handler);
+      };
+    },
     disable: () => ipcRenderer.invoke('cloud:disable'),
     syncNow: () => ipcRenderer.invoke('cloud:sync-now'),
   },
