@@ -2324,6 +2324,9 @@ export function AddProductView(): React.JSX.Element {
       if (variants.length > 0) {
         setLocalVariantRegistry(newProduct.id, variants, newProduct.pricingType);
       }
+      // A cost typed here (and confirmed) replaces the average cost; without this flag the
+      // backend keeps the average from purchases and the edit is silently lost
+      if (costChanged) (newProduct as Product & { costOverride?: boolean }).costOverride = true;
       return await posApi.saveProduct(newProduct);
     },
     onSuccess: (saved: any) => {
