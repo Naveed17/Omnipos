@@ -334,6 +334,27 @@ model StaffUser {
   deletedAt         DateTime?
 }
 
+/// A stock, product or settings change made on the cashier PC that waits for the owner's approval
+/// (or one the owner's PC sent). Applied by replaying the original request on the till.
+model ChangeRequest {
+  id          String    @id
+  method      String
+  path        String
+  body        String    // JSON request body
+  userHeader  String?   // who asked (x-omnipos-user of the original request)
+  userName    String?
+  summary     String
+  entity      String?
+  amount      Float?
+  status      String    @default("pending") // "pending" | "applied" | "rejected" | "failed"
+  reason      String?   // owner's note on a rejection, or the error of a failed apply
+  decidedBy   String?
+  decidedAt   DateTime?
+  result      String?   // JSON response of the applied change
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime
+}
+
 model AppSetting {
   key       String   @id
   value     String

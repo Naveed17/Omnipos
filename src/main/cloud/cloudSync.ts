@@ -19,6 +19,7 @@ import {
   type SyncedEntity,
 } from './changeJournal';
 import { applyFeed, clearLocalShopData, type FeedRecord } from './replica';
+import { APPROVED_HEADER, APPROVED_TOKEN, connectChangeRequests, decideOnTill, type PcMode } from '../backend/changeRequests';
 
 /**
  * Cloud sync for the till (role cashier-desktop). Runs in the Electron main process:
@@ -54,6 +55,8 @@ export interface CloudSyncStatus {
 interface StoredConfig {
   enabled: boolean;
   role?: PcRole;
+  /** Cashier PC: an owner's device is connected, so stock / product / settings changes need approval */
+  ownerConnected?: boolean;
   licenseKey?: string;
   deviceId?: string;
   deviceName?: string;
@@ -61,6 +64,12 @@ interface StoredConfig {
   token?: string;
   phase?: CloudSyncPhase;
 }
+
+/** Routes whose POST body may carry the new record's id (an owner's change replayed twice adds it once). */
+const ID_ROUTES = [/^\/api\/products$/, /^\/api\/stock-movements$/, /^\/api\/expenses$/, /^\/api\/vendors$/, /^\/api\/categories$/];
+
+const userHeaderFor = (user: { name: string; role: string; permissions: string[] }) =>
+  Buffer.from(encodeURIComponent(JSON.stringify(user)), 'utf8').toString('base64');
 
 const DEVICE_ROLE: Record<PcRole, string> = { cashier: 'cashier-desktop', owner: 'admin-desktop' };
 const PULL_PAGE = 1000;
@@ -187,6 +196,25 @@ class CloudSyncClient {
   /** This PC is the owner's copy: no sales, no local changes (they are made on the till). */
   isOwnerPc(): boolean {
     return this.cfg.enabled && this.cfg.role === 'owner';
+  }
+
+  /** For the approval gate: what this PC is in the shop's online setup. */
+  mode(): PcMode {
+    if (!this.cfg.enabled) return 'standalone';
+    if (this.cfg.role === 'owner') return 'owner';
+    return this.cfg.ownerConnected ? 'cashier-approval' : 'cashier';
+  }
+
+  /** Owner's PC: send a change or a decision to the till (through the online account). */
+  async sendOwnerCommand(type: 'api.call' | 'change.decide', payload: unknown): Promise<void> {
+    if (!this.isOwnerPc()) throw new Error("This is not the owner's PC.");
+    const token = openToken(this.cfg.token);
+    if (!token) throw new Error('This PC is not connected yet. Check Settings → Backup → Online sync.');
+    const id = `own_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    await this.cloud('POST', '/admin/commands', token, { id, type, payload });
+    // The till applies it within its next minute; pull sooner so the result shows quickly
+    this.nextRunAt = 0;
+    setTimeout(() => void this.tick(), 30_000);
   }
 
   /**
@@ -505,12 +533,17 @@ class CloudSyncClient {
 
   // ── admin commands ────────────────────────────────────────────────────
 
-  private async local(method: string, path: string, body?: unknown): Promise<any> {
+  /**
+   * A call to this PC's own local API on behalf of the owner. It carries the approval token, so
+   * the approval gate lets it through (it is already approved), and the user it acts for.
+   */
+  private async local(method: string, path: string, body?: unknown, opts?: { userHeader?: string | null }): Promise<any> {
     const res = await fetch(`${this.localApiUrl}${path}`, {
       method,
       headers: {
         'content-type': 'application/json',
-        'x-omnipos-user': Buffer.from(encodeURIComponent(JSON.stringify(REMOTE_USER)), 'utf8').toString('base64'),
+        'x-omnipos-user': opts?.userHeader || userHeaderFor(REMOTE_USER),
+        [APPROVED_HEADER]: APPROVED_TOKEN,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -521,7 +554,12 @@ class CloudSyncClient {
   }
 
   private async applyCommands(token: string): Promise<number> {
-    const { commands } = await this.cloud<{ commands: any[] }>('GET', '/sync/commands?limit=50', token);
+    const { commands, ownerConnected } = await this.cloud<{ commands: any[]; ownerConnected?: boolean }>('GET', '/sync/commands?limit=50', token);
+    // With an owner's PC connected, this till's stock / product / settings changes wait for approval
+    if (typeof ownerConnected === 'boolean' && ownerConnected !== !!this.cfg.ownerConnected) {
+      this.cfg = { ...this.cfg, ownerConnected };
+      writeConfig(this.cfg);
+    }
     if (!commands?.length) return 0;
     const results: { id: string; status: 'applied' | 'failed'; error?: string; result?: unknown }[] = [];
     for (const cmd of commands) {
@@ -600,6 +638,23 @@ class CloudSyncClient {
         const out = await this.local('POST', '/api/staff-users/apply', { user: p.user });
         return { userId: out.id, username: out.username, passwordChanged: !!out.passwordChanged };
       }
+      case 'api.call': {
+        // A change made on the owner's PC (same screens): replayed on this till's own API. A new
+        // record gets an id from the command, so a repeat (lost ack) cannot add it twice.
+        let body = p.body;
+        if (p.method === 'POST' && body && typeof body === 'object' && !Array.isArray(body) && !body.id && ID_ROUTES.some((re) => re.test(String(p.path)))) {
+          body = { ...body, id: `cmd_${cmd.id}` };
+        }
+        const who = { name: p.by ? `${p.by} (owner's PC)` : "Owner's PC", role: 'admin', permissions: [] as string[] };
+        const out = await this.local(String(p.method), String(p.path), body, { userHeader: userHeaderFor(who) });
+        return { summary: p.summary || null, id: out?.id ?? null };
+      }
+      case 'change.decide': {
+        const outcome = await decideOnTill(String(p.requestId), p.decision === 'approve' ? 'approve' : 'reject', p.reason ?? null, p.by || by, (m, path, body, userHeader) =>
+          this.local(m, path, body, { userHeader })
+        );
+        return outcome;
+      }
       default:
         throw new HttpError(400, 'unknown_command', `This app version cannot apply "${cmd.type}".`);
     }
@@ -607,3 +662,11 @@ class CloudSyncClient {
 }
 
 export const cloudSync = new CloudSyncClient();
+
+// The approval gate in the local backend asks the sync client what this PC is and how to reach
+// the till (owner's PC) — wired here to avoid an import cycle
+connectChangeRequests({
+  mode: () => cloudSync.mode(),
+  sendOwnerChange: (change) => cloudSync.sendOwnerCommand('api.call', change),
+  sendDecision: (requestId, decision, reason, by) => cloudSync.sendOwnerCommand('change.decide', { requestId, decision, reason, by }),
+});

@@ -55,6 +55,7 @@ export const SYNCED_TABLES: readonly SyncedTable[] = [
   { entity: 'vendor_transaction', model: 'vendorTransaction', table: 'VendorTransaction', applyRank: 2 },
   { entity: 'purchase_bill', model: 'purchaseBill', table: 'PurchaseBill', applyRank: 2 },
   { entity: 'quotation', model: 'quotation', table: 'Quotation', applyRank: 2 },
+  { entity: 'change_request', model: 'changeRequest', table: 'ChangeRequest', applyRank: 2 },
 ];
 
 export type SyncedEntity = string;

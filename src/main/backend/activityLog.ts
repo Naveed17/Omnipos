@@ -545,6 +545,35 @@ export async function recordActivity(entry: ActivityEntry): Promise<void> {
   }
 }
 
+/**
+ * One-line description of a change that has not happened yet (e.g. a change waiting for the
+ * owner's approval), in the same words as the activity log: "Stock in: 5 × Sugar …".
+ */
+export async function describeChange(req: Request): Promise<{ summary: string; entity: string; amount?: number | null }> {
+  const method = req.method.toUpperCase();
+  const path = req.path;
+  for (const r of RULES) {
+    if (r.method !== method) continue;
+    const m = path.match(r.pattern);
+    if (!m) continue;
+    const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+    let before: any = null;
+    try {
+      before = r.loadBefore ? await r.loadBefore(params, req.body) : null;
+    } catch {
+      before = null;
+    }
+    try {
+      const d = r.describe({ req, body: req.body || {}, params, result: undefined, before });
+      if (d) return { summary: d.summary, entity: d.entity, amount: d.amount ?? null };
+    } catch {
+      /* fall through */
+    }
+    break;
+  }
+  return { summary: `${method} ${path}`, entity: path.split('/')[2] || 'api' };
+}
+
 /** Express middleware: records every change made through the API once it has been answered. */
 export function activityLogMiddleware() {
   return async (req: Request, res: Response, next: NextFunction) => {

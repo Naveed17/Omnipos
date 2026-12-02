@@ -58,7 +58,8 @@ export function CloudSyncSettingsCard(): React.JSX.Element | null {
   const [busy, setBusy] = useState<'toggle' | 'sync' | null>(null);
   const [error, setError] = useState('');
   const [setup, setSetup] = useState(false);
-  const [role, setRole] = useState<PcRole>('cashier');
+  // No default: picking the wrong role on a PC replaces or sends the wrong data
+  const [role, setRole] = useState<PcRole | null>(null);
   const [user, setUser] = useState('admin');
   const [pass, setPass] = useState('');
 
@@ -81,6 +82,7 @@ export function CloudSyncSettingsCard(): React.JSX.Element | null {
   if (!cloud) return null;
 
   const turnOn = async () => {
+    if (!role) return;
     if (role === 'owner') {
       const ok = await confirm({
         title: "Make this the owner's PC?",
@@ -235,7 +237,7 @@ export function CloudSyncSettingsCard(): React.JSX.Element | null {
             {setup && !enabled && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 <Field label="This PC is">
-                  <RadioGroup value={role} onChange={(_, d) => setRole(d.value as PcRole)}>
+                  <RadioGroup value={role ?? ''} onChange={(_, d) => setRole(d.value as PcRole)}>
                     <Radio value="cashier" label="Cashier PC: sales happen here; its data is sent to the owner's PC" />
                     <Radio value="owner" label="Owner's PC: the same Omnipos with a copy of the cashier PC's data" />
                   </RadioGroup>
@@ -259,12 +261,12 @@ export function CloudSyncSettingsCard(): React.JSX.Element | null {
                   </>
                 )}
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                  <Button onClick={() => setSetup(false)} disabled={busy !== null}>
+                  <Button onClick={() => { setSetup(false); setRole(null); }} disabled={busy !== null}>
                     Cancel
                   </Button>
                   <Button
                     appearance="primary"
-                    disabled={busy !== null || (role === 'owner' && (!user.trim() || !pass))}
+                    disabled={busy !== null || !role || (role === 'owner' && (!user.trim() || !pass))}
                     onClick={() => void turnOn()}
                   >
                     Turn on

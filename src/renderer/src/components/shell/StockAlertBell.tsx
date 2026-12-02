@@ -16,6 +16,7 @@ import { useNavigate } from 'react-router-dom';
 import { posApi, StockAlertRow } from '@/lib/api';
 import { useAuth } from '@/features/auth/AuthContext';
 import { useAppToast } from '@/context/AppNotificationContext';
+import { ApprovalsSection, useChangeRequests } from './ApprovalsSection';
 
 const SEEN_KEY = 'pos.stockAlertsSeen'; // { [alertId]: level } already announced
 const SUMMARY_KEY = 'pos.stockAlertsSummaryDate'; // yyyy-mm-dd of the last daily summary
@@ -98,6 +99,8 @@ export function StockAlertBell({ className, iconClassName }: { className?: strin
   const firstLoad = useRef(true);
 
   const canSee = !!user && (user.role === 'admin' || hasPermission('inventory'));
+  // Two-PC shops: changes waiting for the owner's approval are listed in the same bell
+  const approvals = useChangeRequests(!!user);
 
   const { data: alerts = [], isFetched } = useQuery<StockAlertRow[]>({
     queryKey: ['stock-alerts'],
@@ -162,7 +165,7 @@ export function StockAlertBell({ className, iconClassName }: { className?: strin
     }
   }, [alerts, canSee, isFetched, notifyInfo, notifyWarning]);
 
-  if (!canSee) return null;
+  if (!canSee && !approvals.visible) return null;
 
   const unread = alerts.filter((a) => !a.readAt).length;
 
@@ -170,6 +173,8 @@ export function StockAlertBell({ className, iconClassName }: { className?: strin
     await posApi.stockAlertAction(id, action);
     await queryClient.invalidateQueries({ queryKey: ['stock-alerts'] });
   };
+
+  const badgeCount = (canSee ? alerts.length : 0) + approvals.pending;
 
   const onOpenChange = async (next: boolean) => {
     setOpen(next);
@@ -192,14 +197,16 @@ export function StockAlertBell({ className, iconClassName }: { className?: strin
         <button
           type="button"
           className={`${className || ''} ${styles.trigger}`}
-          title={alerts.length ? `${alerts.length} stock alert(s)` : 'Stock alerts'}
-          aria-label={alerts.length ? `${alerts.length} stock alerts, ${unread} new` : 'Stock alerts'}
+          title={badgeCount ? `${alerts.length} stock alert(s)${approvals.pending ? `, ${approvals.pending} change(s) waiting for approval` : ''}` : 'Notifications'}
+          aria-label={badgeCount ? `${alerts.length} stock alerts, ${unread} new, ${approvals.pending} waiting for approval` : 'Notifications'}
         >
-          {alerts.length ? <Alert20Filled className={iconClassName} /> : <Alert20Regular className={iconClassName} />}
-          {alerts.length > 0 && <span className={styles.count}>{alerts.length > 99 ? '99+' : alerts.length}</span>}
+          {badgeCount ? <Alert20Filled className={iconClassName} /> : <Alert20Regular className={iconClassName} />}
+          {badgeCount > 0 && <span className={styles.count}>{badgeCount > 99 ? '99+' : badgeCount}</span>}
         </button>
       </PopoverTrigger>
-      <PopoverSurface className={styles.surface} aria-label="Stock alerts">
+      <PopoverSurface className={styles.surface} aria-label="Notifications">
+        {approvals.visible && <ApprovalsSection mode={approvals.mode} requests={approvals.requests} />}
+        {canSee && (<>
         <div className={styles.head}>
           <Body1 className={styles.name}>Stock alerts</Body1>
           <Button size="small" appearance="subtle" onClick={() => { setOpen(false); navigate('/inventory/dashboard'); }}>
@@ -236,6 +243,7 @@ export function StockAlertBell({ className, iconClassName }: { className?: strin
             ))
           )}
         </div>
+        </>)}
       </PopoverSurface>
     </Popover>
   );

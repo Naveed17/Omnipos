@@ -521,6 +521,27 @@ export async function initializeDatabase(database: PrismaClient = getPrisma()): 
     )
   `);
 
+  await database.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "ChangeRequest" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "method" TEXT NOT NULL,
+      "path" TEXT NOT NULL,
+      "body" TEXT NOT NULL,
+      "userHeader" TEXT,
+      "userName" TEXT,
+      "summary" TEXT NOT NULL,
+      "entity" TEXT,
+      "amount" REAL,
+      "status" TEXT NOT NULL DEFAULT 'pending',
+      "reason" TEXT,
+      "decidedBy" TEXT,
+      "decidedAt" DATETIME,
+      "result" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL
+    )
+  `);
+
   isInitialized = true;
 }
 

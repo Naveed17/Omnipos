@@ -142,6 +142,8 @@ export interface PosApi {
   onSystemLock: (callback: (reason: 'suspend' | 'lock-screen') => void) => () => void;
   /** The owner changed a staff account from an admin device (applied to the database copy). */
   onStaffChanged: (callback: () => void) => () => void;
+  /** A change waiting for the owner's approval was added or decided. */
+  onApprovalsChanged: (callback: () => void) => () => void;
 }
 
 const posApi: PosApi = {
@@ -203,6 +205,13 @@ const posApi: PosApi = {
     ipcRenderer.on('app:system-lock', handler);
     return () => {
       ipcRenderer.removeListener('app:system-lock', handler);
+    };
+  },
+  onApprovalsChanged: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on('approvals:changed', handler);
+    return () => {
+      ipcRenderer.removeListener('approvals:changed', handler);
     };
   },
   onStaffChanged: (callback) => {
