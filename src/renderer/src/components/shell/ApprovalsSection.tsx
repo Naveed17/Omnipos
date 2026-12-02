@@ -17,6 +17,10 @@ export interface ChangeRequestRow {
 
 type Mode = 'standalone' | 'cashier' | 'cashier-approval' | 'owner';
 
+/** Decisions sent from this PC, until the cashier PC's answer arrives with the next copy update. */
+const sentDecisions = new Map<string, 'approve' | 'reject'>();
+const SENT_EVENT = 'omnipos:approval-sent';
+
 const useStyles = makeStyles({
   head: {
     display: 'flex',
@@ -68,7 +72,13 @@ export function useChangeRequests(enabled: boolean) {
   }, [qc]);
   const mode = q.data?.mode ?? 'standalone';
   const requests = (q.data?.requests || []).filter((r) => r.status === 'pending' || Date.now() - new Date(r.decidedAt || r.createdAt).getTime() < 3 * 86_400_000);
-  const pending = requests.filter((r) => r.status === 'pending').length;
+  const [, rerender] = useState(0);
+  useEffect(() => {
+    const on = () => rerender((n) => n + 1);
+    window.addEventListener(SENT_EVENT, on);
+    return () => window.removeEventListener(SENT_EVENT, on);
+  }, []);
+  const pending = requests.filter((r) => r.status === 'pending' && !sentDecisions.has(r.id)).length;
   return { mode, requests, pending, visible: mode === 'owner' || mode === 'cashier-approval' || requests.length > 0 };
 }
 
@@ -86,6 +96,8 @@ export function ApprovalsSection({ mode, requests }: { mode: Mode; requests: Cha
     try {
       const out = await api('POST', `/api/change-requests/${encodeURIComponent(r.id)}/decide`, { decision, reason: decision === 'reject' ? reason.trim() || null : null });
       notifySuccess(out?.message || (decision === 'approve' ? 'Approved' : 'Rejected'));
+      sentDecisions.set(r.id, decision);
+      window.dispatchEvent(new Event(SENT_EVENT));
       setRejecting(null);
       setReason('');
       await qc.invalidateQueries({ queryKey: ['change-requests'] });
@@ -104,7 +116,10 @@ export function ApprovalsSection({ mode, requests }: { mode: Mode; requests: Cha
       </div>
       {!requests.length && <div style={{ padding: '14px 12px' }}><Caption1 className={styles.muted}>Nothing waiting.</Caption1></div>}
       {requests.map((r) => {
-        const s = STATUS[r.status];
+        const sent = r.status === 'pending' ? sentDecisions.get(r.id) : undefined;
+        const s = sent
+          ? { text: sent === 'approve' ? 'Approved, applying on the cashier PC' : 'Rejected, telling the cashier PC', color: 'informative' as const }
+          : STATUS[r.status];
         return (
           <div key={r.id} className={styles.item}>
             <div className={styles.top}>
@@ -118,7 +133,7 @@ export function ApprovalsSection({ mode, requests }: { mode: Mode; requests: Cha
               {r.status !== 'pending' && r.decidedBy ? ` · ${r.decidedBy}` : ''}
               {r.reason ? ` · ${r.reason}` : ''}
             </Caption1>
-            {isOwner && r.status === 'pending' && (
+            {isOwner && r.status === 'pending' && !sent && (
               <div className={styles.actions}>
                 {rejecting === r.id ? (
                   <>

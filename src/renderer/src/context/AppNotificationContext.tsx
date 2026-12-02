@@ -155,6 +155,20 @@ export function AppNotificationProvider({ children }: PropsWithChildren): React.
 
   const notifyError = useCallback(
     (title: string, body?: string) => {
+      // A change kept for the owner's approval (cashier PC) or sent to the till (owner's PC) is
+      // answered like a refusal so no screen treats it as done, but it is not an error
+      const text = `${title || ''} ${body || ''}`;
+      const routed = /Sent to the owner for approval|Sent to the cashier PC/.exec(text);
+      if (routed) {
+        const message = (body && routed.index >= (title || '').length ? body : title) || text;
+        notify({
+          title: routed[0] === 'Sent to the cashier PC' ? 'Sent to the cashier PC' : 'Waiting for the owner',
+          body: message.replace(/^Sent to the owner for approval:\s*|^Sent to the cashier PC:\s*/, ''),
+          intent: 'info',
+          timeout: 6000,
+        });
+        return;
+      }
       notify({ title, body, intent: 'error', timeout: 6000 });
     },
     [notify]
