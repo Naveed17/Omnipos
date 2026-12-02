@@ -148,7 +148,19 @@ function localDay(d: Date): string {
 }
 
 class CloudSyncClient {
-  private cfg: StoredConfig = readConfig();
+  /**
+   * Read on first use, not when the module loads: the module loads before the app has set its
+   * data folder (a second copy started with OMNIPOS_USER_DATA would otherwise read the first
+   * copy's settings, e.g. the owner's PC taking the till's role).
+   */
+  private loadedCfg: StoredConfig | null = null;
+  private get cfg(): StoredConfig {
+    if (!this.loadedCfg) this.loadedCfg = readConfig();
+    return this.loadedCfg;
+  }
+  private set cfg(next: StoredConfig) {
+    this.loadedCfg = next;
+  }
   private localApiUrl: string | null = null;
   private timer: NodeJS.Timeout | null = null;
   private running = false;
