@@ -2104,13 +2104,9 @@ export const posApi = {
             updatedAt: new Date().toISOString(),
             ...(record.type === 'in' && record.newRetailPrice ? { price: record.newRetailPrice } : {}),
           };
-          // Weighted average cost on receipts (mirrors the backend)
+          // A receipt sets the item's cost to its purchase price (mirrors the backend)
           if (record.type === 'in' && record.unitCost && record.unitCost > 0) {
-            const curCost = Number(prod.costPrice || 0);
-            updates.costPrice =
-              currentStock > 0 && curCost > 0
-                ? Math.round(((currentStock * curCost + record.quantity * record.unitCost) / (currentStock + record.quantity)) * 100) / 100
-                : record.unitCost;
+            updates.costPrice = Math.round(record.unitCost * 100) / 100;
           }
 
           if (data.variants && data.variants.length > 0) {

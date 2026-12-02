@@ -165,8 +165,8 @@ export function ProductDetailsView(): React.JSX.Element {
       const costChanged = Math.abs(Number(editCostPrice || 0) - Number(product.costPrice || 0)) > 0.005;
       if (costChanged) {
         const ok = await confirmModal({
-          title: 'Change the average cost?',
-          message: `The average cost changes from PKR ${Number(product.costPrice || 0).toLocaleString()} to PKR ${Number(editCostPrice || 0).toLocaleString()}. This changes the value of the stock on hand and future profit figures.`,
+          title: 'Change the item cost?',
+          message: `The cost changes from PKR ${Number(product.costPrice || 0).toLocaleString()} to PKR ${Number(editCostPrice || 0).toLocaleString()}. This changes the value of the stock on hand and future profit figures.`,
           confirmLabel: 'Change cost',
         });
         if (!ok) throw new Error('Not saved');

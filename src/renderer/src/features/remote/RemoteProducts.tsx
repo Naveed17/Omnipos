@@ -370,7 +370,7 @@ function StockDialog({ product, onClose, onSent }: { product: RemoteProduct; onC
                 <Input type="number" min={0} step="any" value={qty} onChange={(_, d) => setQty(d.value)} autoFocus />
               </Field>
               {type === 'in' ? (
-                <Field label={`Purchase cost per ${unit}`} required hint="Updates the average cost on the cashier PC.">
+                <Field label={`Purchase cost per ${unit}`} required hint="Updates the item cost on the cashier PC.">
                   <Input type="number" min={0} step="any" value={cost} onChange={(_, d) => setCost(d.value)} />
                 </Field>
               ) : (

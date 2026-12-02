@@ -574,9 +574,8 @@ export function StockInView(): React.JSX.Element {
   }, [watchedProductId, watchedProductName, allProducts]);
 
   /**
-   * Cost per stock unit of the item's latest purchase (supplier receipt, opening stock). The
-   * item's own costPrice is the weighted average of everything on hand, which is what profit
-   * uses, but suppliers quote the new price: the form starts from that one.
+   * Cost per stock unit of the item's latest purchase (supplier receipt, opening stock): the
+   * form starts from it, and receiving it makes it the item's cost.
    */
   const lastPurchaseCostOf = React.useCallback(
     (productId: string | undefined | null): number | null => {
@@ -1690,7 +1689,7 @@ export function StockInView(): React.JSX.Element {
                             }
                           }
                         }
-                        // Last purchase price (falls back to the average cost); a new item starts
+                        // Last purchase price (falls back to the item's cost); a new item starts
                         // empty (the retail price is not a cost)
                         const lastCost = lastPurchaseCostOf(prod.id);
                         form.setValue('unitPrice', lastCost ?? (Number(prod.costPrice) > 0 ? Number(prod.costPrice) : 0));
@@ -2031,8 +2030,7 @@ export function StockInView(): React.JSX.Element {
                     />
                     {selectedProduct && (lastCost !== null || avgCost > 0) && (
                       <span style={{ display: 'block', marginTop: 4, fontSize: 12, color: tokens.colorNeutralForeground3 }}>
-                        {lastCost !== null ? `Last purchase ${money(lastCost)}` : 'No purchase yet'}
-                        {avgCost > 0 ? ` · Average cost on hand ${money(avgCost)}` : ''}
+                        {lastCost !== null ? `Last purchase ${money(lastCost)}` : `Item cost ${money(avgCost)}`}
                       </span>
                     )}
                   </div>

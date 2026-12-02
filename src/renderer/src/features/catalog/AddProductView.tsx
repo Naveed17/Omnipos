@@ -2544,8 +2544,8 @@ export function AddProductView(): React.JSX.Element {
       Math.abs(Number(data.costPrice || 0) - Number(editingProductData.costPrice || 0)) > 0.005;
     if (costChanged) {
       const ok = await confirmModal({
-        title: 'Change the average cost?',
-        message: `The average cost of "${data.name}" changes from PKR ${Number(editingProductData!.costPrice || 0).toLocaleString()} to PKR ${Number(data.costPrice || 0).toLocaleString()}. This changes the value of the stock on hand and future profit figures. Normally the cost comes from purchases (Stock In).`,
+        title: 'Change the item cost?',
+        message: `The cost of "${data.name}" changes from PKR ${Number(editingProductData!.costPrice || 0).toLocaleString()} to PKR ${Number(data.costPrice || 0).toLocaleString()}. This changes the value of the stock on hand and future profit figures. Normally the cost comes from purchases (Stock In).`,
         confirmLabel: 'Change cost',
       });
       if (!ok) return;

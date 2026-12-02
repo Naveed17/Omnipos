@@ -460,7 +460,7 @@ export function registerRoutes(app: Express): void {
    */
   async function updateProductKeepingStock(tx: any, existing: any, data: any, costOverride = false) {
     const { openingStock: _ignored, ...rest } = data;
-    // The average cost is kept by receipts; a stale copy of the item must not overwrite it
+    // The cost is set by receipts; a stale copy of the item must not overwrite it
     if (!costOverride) delete rest.costPrice;
     if (rest.variants !== undefined) rest.variants = keepVariantStock(existing.variants, rest.variants);
     return tx.product.update({ where: { id: existing.id }, data: { ...rest, updatedAt: new Date() } });
@@ -538,7 +538,7 @@ export function registerRoutes(app: Express): void {
       const id = safeData.id || `prod_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const by = requestUser(req)?.name || null;
       const costOverride = (req.body || {}).costOverride === true;
-      if (costOverride && refuseWithoutPermission(req, res, 'stock_adjust', "Stock Corrections (needed to change an item's average cost)")) return;
+      if (costOverride && refuseWithoutPermission(req, res, 'stock_adjust', "Stock Corrections (needed to change an item's cost)")) return;
       const product = await db.$transaction(async (tx: any) => {
         await assertUniqueProductCodes(tx, id, safeData);
         const existing = await tx.product.findUnique({ where: { id } });
@@ -586,7 +586,7 @@ export function registerRoutes(app: Express): void {
       const safeData = sanitizeProduct(req.body);
       delete safeData.id;
       const costOverride = (req.body || {}).costOverride === true;
-      if (costOverride && refuseWithoutPermission(req, res, 'stock_adjust', "Stock Corrections (needed to change an item's average cost)")) return;
+      if (costOverride && refuseWithoutPermission(req, res, 'stock_adjust', "Stock Corrections (needed to change an item's cost)")) return;
       const product = await db.$transaction(async (tx: any) => {
         const existing = await tx.product.findUnique({ where: { id } });
         if (!existing) throw Object.assign(new Error('Product not found'), { status: 404 });
@@ -1709,24 +1709,6 @@ export function registerRoutes(app: Express): void {
 
   const movementDelta = (m: { type: string; quantity: number }) => (m.type === 'in' ? m.quantity : -m.quantity);
 
-  /**
-   * Weighted average cost after adding (qty > 0) or removing (qty < 0) units bought at unitCost.
-   * Falls back to the incoming cost when there is no prior valued stock, and keeps the current
-   * cost when a removal would leave no stock or a non-positive value.
-   */
-  function weightedAverageCost(stock: number, cost: number | null | undefined, qty: number, unitCost: number): number | null {
-    const curStock = Math.max(0, stock || 0);
-    const curCost = Number(cost || 0);
-    const nextStock = curStock + qty;
-    if (qty > 0) {
-      if (curStock <= 0 || curCost <= 0) return round2(unitCost);
-      return round2((curStock * curCost + qty * unitCost) / nextStock);
-    }
-    if (nextStock <= 0) return cost ?? null;
-    const value = curStock * curCost + qty * unitCost;
-    return value > 0 ? round2(value / nextStock) : cost ?? null;
-  }
-
   const round2 = (n: number) => Math.round(n * 100) / 100;
 
   const toOptionalString = (v: unknown) => (v === undefined || v === null || v === '' ? null : String(v));
@@ -1777,7 +1759,7 @@ export function registerRoutes(app: Express): void {
   }
 
   /**
-   * Create one stock movement and apply it (stock, weighted average cost, size split, batches)
+   * Create one stock movement and apply it (stock, cost, size split, batches)
    * inside the caller's transaction. Idempotent by id: an existing id is returned unchanged.
    */
   async function createMovementTx(tx: any, b: any) {
@@ -1788,7 +1770,7 @@ export function registerRoutes(app: Express): void {
     const allocations = parseAllocations(b.variantAllocations);
     if (b.type === 'out') {
       const prod = await resolveMovementProduct(tx, b.productId, b.productName);
-      // Stock leaving the shelf is valued at what it cost (the weighted average), never left blank
+      // Stock leaving the shelf is valued at the item's cost, never left blank
       if (!(Number(b.unitCost) > 0) && prod && Number(prod.costPrice) > 0) b = { ...b, unitCost: prod.costPrice };
       // A deduction larger than the stock on hand is refused, not silently clamped to zero.
       // Sales are exempt: they already happened at the counter (possibly offline).
@@ -1834,10 +1816,8 @@ export function registerRoutes(app: Express): void {
         where: { id: product.id },
         data: {
           openingStock: Math.max(0, round3((product.openingStock || 0) + movementDelta(created))),
-          costPrice:
-            isIn && created.unitCost
-              ? weightedAverageCost(product.openingStock || 0, product.costPrice, created.quantity, created.unitCost)
-              : product.costPrice,
+          // The item's cost is what was paid on the latest purchase (the same figure Stock In shows)
+          costPrice: isIn && created.unitCost ? round2(created.unitCost) : product.costPrice,
           ...(variants !== null ? { variants } : {}),
           ...(isIn && created.batchNumber ? { batchNumber: created.batchNumber } : {}),
           ...(isIn && created.expiryDate ? { expiryDate: created.expiryDate } : {}),
@@ -2003,7 +1983,7 @@ export function registerRoutes(app: Express): void {
 
   /**
    * Reverse a stock entry: instead of deleting history, post an equal and opposite entry
-   * (reason "Reversal") and mark the original as reversed. Stock, average cost, size split and
+   * (reason "Reversal") and mark the original as reversed. Stock, cost, size split and
    * batches are restored. Idempotent: reversing again returns the existing reversal.
    */
   async function reverseMovement(tx: any, id: string, by?: string | null, why?: string | null) {
@@ -2073,14 +2053,29 @@ export function registerRoutes(app: Express): void {
       const variants = Object.keys(allocations).length
         ? applyVariantAllocations(product.variants, allocations, original.type === 'in' ? -1 : 1)
         : null;
+      // Undoing a receipt puts the cost back to the latest purchase still standing
+      let restoredCost: number | null = null;
+      if (original.type === 'in' && original.unitCost) {
+        const prev = await tx.stockMovement.findFirst({
+          where: {
+            productId: product.id,
+            type: 'in',
+            id: { not: original.id },
+            reversedAt: null,
+            reversalOf: null,
+            unitCost: { gt: 0 },
+            NOT: { reason: 'Sales Return / Customer Refund' },
+          },
+          orderBy: { date: 'desc' },
+          select: { unitCost: true },
+        });
+        restoredCost = prev?.unitCost ? round2(prev.unitCost) : null;
+      }
       await tx.product.update({
         where: { id: product.id },
         data: {
           openingStock: Math.max(0, round3((product.openingStock || 0) - movementDelta(original))),
-          // Undo this receipt's contribution to the weighted average cost
-          ...(original.type === 'in' && original.unitCost
-            ? { costPrice: weightedAverageCost(product.openingStock || 0, product.costPrice, -original.quantity, original.unitCost) }
-            : {}),
+          ...(restoredCost !== null ? { costPrice: restoredCost } : {}),
           ...(variants !== null ? { variants } : {}),
         },
       });
