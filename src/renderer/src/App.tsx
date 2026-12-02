@@ -209,8 +209,15 @@ type CloudAdminStatus = Awaited<ReturnType<NonNullable<Window['posApi']>['cloudA
  * A PC connected as the owner's admin PC opens the remote console (no POS, no terminal license
  * seat); every other PC runs the POS as before.
  */
+/**
+ * The separate admin console is switched off: the owner's PC will run the same Omnipos as the
+ * till, kept in sync, with the owner approving the till's changes. The console code stays until
+ * that replaces it.
+ */
+const ADMIN_CONSOLE_ENABLED = false;
+
 export default function App(): React.JSX.Element {
-  const cloudAdmin = typeof window !== 'undefined' ? window.posApi?.cloudAdmin : undefined;
+  const cloudAdmin = ADMIN_CONSOLE_ENABLED && typeof window !== 'undefined' ? window.posApi?.cloudAdmin : undefined;
   const [admin, setAdmin] = useState<CloudAdminStatus | null | undefined>(cloudAdmin ? undefined : null);
   const [connecting, setConnecting] = useState(false);
 
