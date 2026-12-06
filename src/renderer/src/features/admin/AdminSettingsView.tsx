@@ -68,7 +68,7 @@ import { CustomInput, CustomSelect } from '@/components/ui';
 import { generateQrDataUrl } from '@/lib/qrCode';
 import { getEffectiveGoogleQrUrl, buildGoogleUrls } from '@/lib/googleMapsUrl';
 import { printTestReceipt, printSampleReceipt, printTestEdgesPage, generateSampleReceiptHtml } from '@/lib/receiptPrinter';
-import { receiptLogoHeight } from '@/lib/invoiceReceipt';
+import { ReceiptLogoHeader, ReceiptLogoBottom } from '@/components/common/ReceiptLogoHeader';
 import {
   userStorage,
   AppUser,
@@ -118,6 +118,10 @@ export interface StoreSettings {
   /** Store logo printed at the top of the receipt (PNG data URL, resized on upload) */
   receiptLogo?: string;
   receiptLogoSize?: 'small' | 'medium' | 'large';
+  /** Where the logo prints: above the name, between name and address, beside the text, or at the bottom */
+  receiptLogoPosition?: 'top' | 'middle' | 'left' | 'right' | 'bottom';
+  /** Logo only: leave the store name out (the logo already shows it) */
+  receiptLogoOnly?: boolean;
 }
 
 /** Reads an image file, puts it on white (thermal paper has no transparency) and caps it at 480 px wide. */
@@ -1536,8 +1540,31 @@ export function AdminSettingsView(): React.JSX.Element {
                     </>
                   )}
                 </div>
+                {settings.receiptLogo && (
+                  <div style={{ display: 'flex', alignItems: 'flex-end', gap: '16px', flexWrap: 'wrap', marginTop: '4px' }}>
+                    <div style={{ minWidth: '260px', flex: 1 }}>
+                      <CustomSelect
+                        label="Logo position"
+                        value={settings.receiptLogoPosition || 'top'}
+                        onChange={(val) => setSettings({ ...settings, receiptLogoPosition: val as StoreSettings['receiptLogoPosition'] })}
+                        options={[
+                          { value: 'top', label: 'Top: logo, then store name' },
+                          { value: 'middle', label: 'Under the store name' },
+                          { value: 'left', label: 'Left of the store name' },
+                          { value: 'right', label: 'Right of the store name' },
+                          { value: 'bottom', label: 'Bottom: under the footer lines' },
+                        ]}
+                      />
+                    </div>
+                    <Switch
+                      label="Logo only (hide store name)"
+                      checked={!!settings.receiptLogoOnly}
+                      onChange={(_, d) => setSettings({ ...settings, receiptLogoOnly: d.checked })}
+                    />
+                  </div>
+                )}
                 <Caption1 style={{ color: 'rgba(128, 128, 128, 0.85)' }}>
-                  Prints at the top of the receipt. A black and white logo prints clearest on thermal paper.
+                  Choose where the logo prints and whether the store name prints with it. A black and white logo prints clearest on thermal paper.
                 </Caption1>
               </div>
 
@@ -1825,39 +1852,43 @@ export function AdminSettingsView(): React.JSX.Element {
               >
                 {/* Store Name & Info */}
                 <div style={{ textAlign: 'center', marginBottom: '8px' }}>
-                  {settings.receiptLogo && (
-                    <img
-                      src={settings.receiptLogo}
-                      alt=""
-                      style={{ display: 'block', margin: '0 auto 6px', maxWidth: '100%', maxHeight: `${receiptLogoHeight(settings)}px`, objectFit: 'contain' }}
-                    />
-                  )}
-                  <div style={{ fontSize: '17px', fontWeight: 900, color: '#000000', letterSpacing: '0.2px' }}>
-                    {settings.storeName || 'Al-Jannat Sweets & Bakers'}
-                  </div>
-                  {settings.storeNameUrdu && (
-                    <div
-                      style={{
-                        fontSize: '15px',
-                        fontWeight: 800,
-                        color: '#000000',
-                        fontFamily: 'Urdu Typesetting, Tahoma, sans-serif',
-                        marginTop: '2px',
-                      }}
-                    >
-                      {settings.storeNameUrdu}
-                    </div>
-                  )}
-                  {settings.address && (
-                    <div style={{ fontSize: '11px', color: '#111111', fontWeight: 600, marginTop: '3px' }}>
-                      {settings.address}
-                    </div>
-                  )}
-                  {settings.phone && (
-                    <div style={{ fontSize: '11px', color: '#111111', fontWeight: 600 }}>
-                      {settings.phone}
-                    </div>
-                  )}
+                  <ReceiptLogoHeader
+                    settings={settings}
+                    name={
+                      <>
+                        <div style={{ fontSize: '17px', fontWeight: 900, color: '#000000', letterSpacing: '0.2px' }}>
+                          {settings.storeName || 'Al-Jannat Sweets & Bakers'}
+                        </div>
+                        {settings.storeNameUrdu && (
+                          <div
+                            style={{
+                              fontSize: '15px',
+                              fontWeight: 800,
+                              color: '#000000',
+                              fontFamily: 'Urdu Typesetting, Tahoma, sans-serif',
+                              marginTop: '2px',
+                            }}
+                          >
+                            {settings.storeNameUrdu}
+                          </div>
+                        )}
+                      </>
+                    }
+                    rest={
+                      <>
+                        {settings.address && (
+                          <div style={{ fontSize: '11px', color: '#111111', fontWeight: 600, marginTop: '3px' }}>
+                            {settings.address}
+                          </div>
+                        )}
+                        {settings.phone && (
+                          <div style={{ fontSize: '11px', color: '#111111', fontWeight: 600 }}>
+                            {settings.phone}
+                          </div>
+                        )}
+                      </>
+                    }
+                  />
                 </div>
 
                 <div style={{ borderBottom: '1px dashed #666', margin: '8px 0' }} />
@@ -1991,6 +2022,7 @@ export function AdminSettingsView(): React.JSX.Element {
                 >
                   {settings.footerNote || 'Serving quality with a smile. Thank you!'}
                 </div>
+                <ReceiptLogoBottom settings={settings} />
 
                 {/* QR Code */}
                 {googleQrPreview && (

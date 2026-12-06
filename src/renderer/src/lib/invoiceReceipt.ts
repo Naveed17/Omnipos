@@ -50,10 +50,47 @@ export function receiptLogoHeight(s?: Partial<StoreSettings>): number {
   return LOGO_HEIGHT[s?.receiptLogoSize || 'medium'][s?.paperWidth === '58mm' ? '58mm' : '80mm'];
 }
 
-/** The store logo, centred, for the top of any receipt design ('' when none is set). */
-export function receiptLogoHtml(s?: Partial<StoreSettings>): string {
+export type ReceiptLogoPosition = 'top' | 'middle' | 'left' | 'right' | 'bottom';
+
+/** Where the logo goes and whether the store name still prints next to it. */
+export function receiptLogoLayout(s?: Partial<StoreSettings>): { position: ReceiptLogoPosition | null; showName: boolean } {
+  if (!s?.receiptLogo) return { position: null, showName: true };
+  return { position: s.receiptLogoPosition || 'top', showName: !s.receiptLogoOnly };
+}
+
+/** The store logo image, centred ('' when none is set). */
+export function receiptLogoHtml(s?: Partial<StoreSettings>, margin = '0 auto 4px'): string {
   if (!s?.receiptLogo) return '';
-  return `<img src="${s.receiptLogo}" alt="" style="display:block;margin:0 auto 4px;max-width:100%;max-height:${receiptLogoHeight(s)}px;object-fit:contain" />`;
+  return `<img src="${s.receiptLogo}" alt="" style="display:block;margin:${margin};max-width:100%;max-height:${receiptLogoHeight(s)}px;object-fit:contain" />`;
+}
+
+/**
+ * The receipt's store block with the logo where Settings put it: above everything, between the
+ * name and the address, beside the text (left or right), or at the bottom (see receiptLogoBottomHtml).
+ * `title` (e.g. INVOICE) always stays on top; `name` is left out when the logo replaces it.
+ */
+export function receiptHeaderHtml(s: Partial<StoreSettings> | undefined, name: string, rest: string, title = ''): string {
+  const { position, showName } = receiptLogoLayout(s);
+  const nameHtml = showName ? name : '';
+  switch (position) {
+    case 'top':
+      return `${receiptLogoHtml(s)}${title}${nameHtml}${rest}`;
+    case 'middle':
+      return `${title}${nameHtml}${receiptLogoHtml(s, '4px auto')}${rest}`;
+    case 'left':
+    case 'right':
+      return `${title}<div style="display:flex;align-items:center;gap:6px;flex-direction:${position === 'left' ? 'row' : 'row-reverse'}">
+        <div style="flex:0 0 auto;max-width:40%">${receiptLogoHtml(s, '0')}</div>
+        <div style="flex:1;min-width:0">${nameHtml}${rest}</div>
+      </div>`;
+    default:
+      return `${title}${nameHtml}${rest}`;
+  }
+}
+
+/** The logo at the very end of the receipt when its position is "bottom". */
+export function receiptLogoBottomHtml(s?: Partial<StoreSettings>): string {
+  return receiptLogoLayout(s).position === 'bottom' ? `<div style="margin-top:8px">${receiptLogoHtml(s, '0 auto')}</div>` : '';
 }
 
 /** Lines of the footer note: one per line (a "|" also starts a new line). */
@@ -157,13 +194,12 @@ export function generateInvoiceReceiptHtml(order: Order, options?: InvoiceReceip
 </head>
 <body>
   <div class="center">
-    ${receiptLogoHtml(s)}
-    <div class="title">INVOICE</div>
-    <div class="store">${esc(s.storeName || 'Omnipos Store')}</div>
-    ${s.storeNameUrdu ? `<div class="store-ur">${esc(s.storeNameUrdu)}</div>` : ''}
-    ${s.address ? `<div class="sub">${esc(s.address)}</div>` : ''}
-    ${s.phone ? `<div class="sub">PH# ${esc(s.phone)}</div>` : ''}
-    ${s.licenseNo ? `<div class="sub">License No ${esc(s.licenseNo)}</div>` : ''}
+    ${receiptHeaderHtml(
+      s,
+      `<div class="store">${esc(s.storeName || 'Omnipos Store')}</div>${s.storeNameUrdu ? `<div class="store-ur">${esc(s.storeNameUrdu)}</div>` : ''}`,
+      `${s.address ? `<div class="sub">${esc(s.address)}</div>` : ''}${s.phone ? `<div class="sub">PH# ${esc(s.phone)}</div>` : ''}${s.licenseNo ? `<div class="sub">License No ${esc(s.licenseNo)}</div>` : ''}`,
+      '<div class="title">INVOICE</div>',
+    )}
   </div>
 
   ${pos ? `<div class="meta-line" style="margin-top: 8px">Pos: ${esc(pos)}</div>` : ''}
@@ -201,6 +237,7 @@ export function generateInvoiceReceiptHtml(order: Order, options?: InvoiceReceip
   </div>
 
   ${footer.length ? `<div class="foot">${footer.map((l) => `<div>${esc(l)}</div>`).join('')}</div>` : ''}
+  ${receiptLogoBottomHtml(s)}
 
   ${
     options?.googleQrDataUrl && s.showGoogleMapQrOnReceipt !== false

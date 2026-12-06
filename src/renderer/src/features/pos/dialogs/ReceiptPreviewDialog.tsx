@@ -9,7 +9,7 @@ import {
 import { DIALOG_SHADOW, DIALOG_SMOKE, useEscapeToClose } from '@/features/pos/posDialog';
 import { generateBarcodeDataUrl } from '@/lib/barcodeGenerator';
 import { printCustomerReceipt, generateCustomerReceiptHtml } from '@/lib/receiptPrinter';
-import { receiptLogoHeight } from '@/lib/invoiceReceipt';
+import { ReceiptLogoHeader, ReceiptLogoBottom } from '@/components/common/ReceiptLogoHeader';
 
 export function ReceiptPreviewDialog({ pos }: { pos: PosCounterState }) {
   const {
@@ -277,31 +277,35 @@ export function ReceiptPreviewDialog({ pos }: { pos: PosCounterState }) {
                       overflowY: 'auto',
                     }}
                   >
-                    {storeSettings.receiptLogo && (
-                      <img
-                        src={storeSettings.receiptLogo}
-                        alt=""
-                        style={{ display: 'block', margin: '0 auto 6px', maxWidth: '100%', maxHeight: `${receiptLogoHeight(storeSettings)}px`, objectFit: 'contain', borderRadius: '4px' }}
-                      />
-                    )}
-                    <div style={{ textAlign: 'center', fontWeight: 'bold', fontSize: '15px', color: isDark ? '#FFFFFF' : '#0F172A', wordBreak: 'break-word' }}>
-                      {previewStoreName}
-                    </div>
-                    {previewStoreNameSub && (
-                      <div style={{ textAlign: 'center', fontWeight: 700, fontSize: '13px', color: isDark ? '#EEE' : '#1E293B', marginTop: '1px', fontFamily: 'Urdu Typesetting, Tahoma, sans-serif' }}>
-                        {previewStoreNameSub}
-                      </div>
-                    )}
-                    {storeSettings.address && (
-                      <div style={{ textAlign: 'center', fontSize: '11px', color: isDark ? '#AAA' : '#475569', marginTop: '2px' }}>
-                        {storeSettings.address}
-                      </div>
-                    )}
-                    {storeSettings.phone && (
-                      <div style={{ textAlign: 'center', fontSize: '11px', color: isDark ? '#AAA' : '#475569' }}>
-                        {storeSettings.phone}
-                      </div>
-                    )}
+                    <ReceiptLogoHeader
+                      settings={storeSettings}
+                      name={
+                        <>
+                          <div style={{ textAlign: 'center', fontWeight: 'bold', fontSize: '15px', color: isDark ? '#FFFFFF' : '#0F172A', wordBreak: 'break-word' }}>
+                            {previewStoreName}
+                          </div>
+                          {previewStoreNameSub && (
+                            <div style={{ textAlign: 'center', fontWeight: 700, fontSize: '13px', color: isDark ? '#EEE' : '#1E293B', marginTop: '1px', fontFamily: 'Urdu Typesetting, Tahoma, sans-serif' }}>
+                              {previewStoreNameSub}
+                            </div>
+                          )}
+                        </>
+                      }
+                      rest={
+                        <>
+                          {storeSettings.address && (
+                            <div style={{ textAlign: 'center', fontSize: '11px', color: isDark ? '#AAA' : '#475569', marginTop: '2px' }}>
+                              {storeSettings.address}
+                            </div>
+                          )}
+                          {storeSettings.phone && (
+                            <div style={{ textAlign: 'center', fontSize: '11px', color: isDark ? '#AAA' : '#475569' }}>
+                              {storeSettings.phone}
+                            </div>
+                          )}
+                        </>
+                      }
+                    />
 
                     <div style={{ margin: '8px 0', borderBottom: `1px dashed ${isDark ? '#444' : '#64748B'}` }} />
 
@@ -382,6 +386,7 @@ export function ReceiptPreviewDialog({ pos }: { pos: PosCounterState }) {
                     <div style={{ textAlign: 'center', fontSize: '11px', fontWeight: 600, color: isDark ? '#94A3B8' : '#475569', marginTop: '4px' }}>
                       {previewFooter}
                     </div>
+                    <ReceiptLogoBottom settings={storeSettings} />
 
                     {storeSettings.showGoogleMapQrOnReceipt !== false && (storeSettings.googleMapsUrl || storeSettings.googleReviewUrl) && modalGoogleQrDataUrl && (
                       <div style={{ textAlign: 'center', margin: '10px 0 4px', paddingTop: '8px', borderTop: `1px dashed ${isDark ? '#444' : '#CBD5E1'}` }}>
