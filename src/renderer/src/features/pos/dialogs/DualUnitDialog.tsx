@@ -90,6 +90,10 @@ export function DualUnitDialog({ pos }: { pos: PosCounterState }) {
 
   return (
     <div
+      // This dialog has its own keys (arrows pick the unit / change the quantity).
+      data-own-keys
+      role="dialog"
+      aria-modal="true"
       style={{
         position: 'fixed',
         inset: 0,

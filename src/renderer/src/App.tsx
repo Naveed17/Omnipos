@@ -44,6 +44,7 @@ import { startStaffSync } from '@/features/auth/staffSync';
 import { getOrCreateBrowserHwid, getWebLicenseApiBase } from '@/lib/webLicense';
 import { resetTenantMeta } from '@/lib/api';
 import { isDeviceOrKeyRemovedError } from '@shared/licenseStatus';
+import { useKeyboardNavigation } from '@/lib/keyboardNav';
 
 function clearLocalRendererLicense(): void {
   localStorage.removeItem('omnipos_active_key');
@@ -221,6 +222,8 @@ type CloudAdminStatus = Awaited<ReturnType<NonNullable<Window['posApi']>['cloudA
 const ADMIN_CONSOLE_ENABLED = false;
 
 export default function App(): React.JSX.Element {
+  // Arrow keys move between controls, Enter moves to the next field (every screen).
+  useKeyboardNavigation();
   const cloudAdmin = ADMIN_CONSOLE_ENABLED && typeof window !== 'undefined' ? window.posApi?.cloudAdmin : undefined;
   const [admin, setAdmin] = useState<CloudAdminStatus | null | undefined>(cloudAdmin ? undefined : null);
   const [connecting, setConnecting] = useState(false);

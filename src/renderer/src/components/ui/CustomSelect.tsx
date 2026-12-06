@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { ChevronDown, Check, X } from 'lucide-react';
 import { makeStyles, tokens, mergeClasses } from '@fluentui/react-components';
+import { focusNextField } from '@/lib/keyboardNav';
 
 export interface CustomSelectOption {
   value: string;
@@ -280,6 +281,10 @@ const useStyles = makeStyles({
     fontWeight: 600,
     fontFamily: 'monospace',
   },
+  // Keyboard highlight in the open list (same as hover)
+  optionItemActive: {
+    backgroundColor: tokens.colorNeutralBackground1Hover,
+  },
   optionItemDisabled: {
     opacity: 0.45,
     cursor: 'not-allowed',
@@ -302,7 +307,10 @@ export function CustomSelect({
   const styles = useStyles();
   const [isOpen, setIsOpen] = useState(false);
   const [dropUp, setDropUp] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(-1);
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   // Normalize options array into object format
   const normalizedOptions: CustomSelectOption[] = options.map((opt) => {
@@ -313,6 +321,72 @@ export function CustomSelect({
   });
 
   const selectedOption = normalizedOptions.find((o) => o.value === value);
+
+  // Keyboard: Enter / Space / Alt+Down open the list on the current value; Up / Down move,
+  // Enter picks and goes on to the next field, Esc closes. Closed, the arrows move between fields.
+  const open = () => {
+    if (disabled) return;
+    setActiveIdx(Math.max(0, normalizedOptions.findIndex((o) => o.value === value)));
+    setIsOpen(true);
+  };
+  const step = (from: number, dir: 1 | -1) => {
+    const n = normalizedOptions.length;
+    for (let i = 1; i <= n; i++) {
+      const j = from + dir * i;
+      if (j < 0 || j >= n) return from;
+      if (!normalizedOptions[j].disabled) return j;
+    }
+    return from;
+  };
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (disabled) return;
+    if (!isOpen) {
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'F4' || (e.altKey && e.key === 'ArrowDown')) {
+        e.preventDefault();
+        open();
+      }
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIdx((i) => step(i, e.key === 'ArrowDown' ? 1 : -1));
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      setActiveIdx(e.key === 'Home' ? step(-1, 1) : step(normalizedOptions.length, -1));
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      const opt = normalizedOptions[activeIdx];
+      if (opt && !opt.disabled) onChange(opt.value);
+      setIsOpen(false);
+      // After the list has closed: while open it covers the fields below it.
+      const trigger = triggerRef.current;
+      if (e.key === 'Enter' && trigger) setTimeout(() => focusNextField(trigger), 0);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      setIsOpen(false);
+    } else if (e.key === 'Tab') {
+      setIsOpen(false);
+    } else if (e.key.length === 1 && /\S/.test(e.key)) {
+      // Type a letter: jump to the next option starting with it
+      const k = e.key.toLowerCase();
+      const n = normalizedOptions.length;
+      for (let i = 1; i <= n; i++) {
+        const j = (activeIdx + i) % n;
+        if (!normalizedOptions[j].disabled && normalizedOptions[j].label.toLowerCase().startsWith(k)) {
+          setActiveIdx(j);
+          break;
+        }
+      }
+    }
+  };
+
+  // Keep the highlighted option in view
+  useEffect(() => {
+    if (!isOpen || activeIdx < 0) return;
+    const el = listRef.current?.children[activeIdx] as HTMLElement | undefined;
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [isOpen, activeIdx]);
 
   // Click outside listener
   useEffect(() => {
@@ -362,8 +436,21 @@ export function CustomSelect({
 
       {/* Trigger Outline Box */}
       <div
+        ref={triggerRef}
+        role="combobox"
+        tabIndex={disabled ? -1 : 0}
+        aria-expanded={isOpen}
+        aria-haspopup="listbox"
+        aria-label={label}
+        aria-disabled={disabled || undefined}
+        onKeyDown={handleKeyDown}
+        onBlur={(e) => {
+          if (!containerRef.current?.contains(e.relatedTarget as Node | null)) setIsOpen(false);
+        }}
         onClick={() => {
-          if (!disabled) setIsOpen((prev) => !prev);
+          if (disabled) return;
+          if (isOpen) setIsOpen(false);
+          else open();
         }}
         className={mergeClasses(
           styles.triggerBox,
@@ -422,17 +509,23 @@ export function CustomSelect({
 
       {/* Sleek Custom Dropdown Menu Popover */}
       {isOpen && (
-        <div className={mergeClasses(styles.dropdownPopover, dropUp && styles.dropdownPopoverUp)}>
+        <div ref={listRef} role="listbox" data-own-style className={mergeClasses(styles.dropdownPopover, dropUp && styles.dropdownPopoverUp)}>
           {normalizedOptions.length === 0 ? (
             <div className={styles.noOptions}>
               No options available
             </div>
           ) : (
-            normalizedOptions.map((opt) => {
+            normalizedOptions.map((opt, idx) => {
               const isSelected = opt.value === value;
               return (
                 <div
                   key={opt.value}
+                  role="option"
+                  data-own-style
+                  aria-selected={isSelected}
+                  // Only a moving mouse takes the highlight (a list opening under a still cursor must not)
+                  onMouseMove={() => { if (activeIdx !== idx) setActiveIdx(idx); }}
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
                     if (opt.disabled) return;
                     onChange(opt.value);
@@ -441,6 +534,7 @@ export function CustomSelect({
                   className={mergeClasses(
                     styles.optionItem,
                     isSelected && styles.optionItemSelected,
+                    idx === activeIdx && !isSelected && styles.optionItemActive,
                     opt.disabled && styles.optionItemDisabled
                   )}
                 >

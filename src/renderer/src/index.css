@@ -103,11 +103,70 @@ th:not([data-print-doc] th),
 [data-theme="dark"] ::-webkit-scrollbar-thumb { background-color: rgba(255, 255, 255, 0.36); }
 [data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, 0.54); }
 
-/* Keyboard focus: Windows 11 double-ring focus visual */
-/* (inputs are excluded: Fluent inputs draw their own focus underline) */
+/* Keyboard focus: accent ring on the control that has the keyboard */
+/* (inputs are excluded: fields get the input focus look below) */
+:root { --kb-accent: #E51937; --kb-ring: rgba(229, 25, 55, 0.22); --kb-lift: brightness(0.95); }
+[data-theme="dark"] { --kb-accent: #FF4D64; --kb-ring: rgba(255, 77, 100, 0.3); --kb-lift: brightness(1.18); }
 :focus-visible:not(input):not(textarea):not(select) {
-  outline: 2px solid var(--colorStrokeFocus2, #000000);
-  outline-offset: 1px;
+  outline: 2px solid var(--kb-accent);
+  outline-offset: 2px;
+}
+
+/* ── Keyboard use (lib/keyboardNav.ts moves focus with the arrows and Enter) ──
+   The control that has the keyboard must be easy to spot:
+   buttons, tiles and links look hovered and get an accent ring; fields get the input focus look. */
+/* Buttons, tabs, tiles and links look hovered while they have the keyboard */
+button:focus-visible,
+a[href]:focus-visible,
+[role="button"]:focus-visible,
+[role="tab"]:focus-visible,
+[role="option"]:focus-visible,
+[role="menuitem"]:focus-visible {
+  filter: var(--kb-lift);
+  background-image: linear-gradient(var(--kb-hover), var(--kb-hover));
+}
+:root { --kb-hover: rgba(0, 0, 0, 0.04); }
+[data-theme="dark"] { --kb-hover: rgba(255, 255, 255, 0.07); }
+
+/* Plain fields: accent border and a soft ring (as the POS scan box) */
+input:not([class*="fui-"]):not([data-own-focus]):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):focus,
+textarea:not([class*="fui-"]):not([data-own-focus]):focus,
+select:not([class*="fui-"]):not([data-own-focus]):focus {
+  outline: none;
+  border-color: var(--kb-accent) !important;
+  box-shadow: 0 0 0 3px var(--kb-ring);
+}
+/* A borderless field inside a styled box: the box shows the focus instead */
+:has(> input[style*="border: none"]:not([class*="fui-"]):not([data-own-focus]):focus),
+:has(> input[style*="border-style: none"]:not([class*="fui-"]):not([data-own-focus]):focus) {
+  border-color: var(--kb-accent) !important;
+  box-shadow: 0 0 0 3px var(--kb-ring) !important;
+}
+input[style*="border: none"]:not([class*="fui-"]):focus,
+input[style*="border-style: none"]:not([class*="fui-"]):focus {
+  box-shadow: none;
+}
+
+/* Dropdown boxes (role=combobox on a div / button) look like a focused field */
+[role="combobox"]:not(input):focus-visible {
+  outline: none;
+  border-color: var(--kb-accent) !important;
+  box-shadow: 0 0 0 3px var(--kb-ring);
+}
+
+/* Fluent fields keep their own underline and add the same soft ring */
+.fui-Input:focus-within,
+.fui-Textarea:focus-within,
+.fui-Dropdown:focus-within,
+.fui-Combobox:focus-within,
+.fui-SpinButton:focus-within,
+.fui-Select:focus-within {
+  box-shadow: 0 0 0 3px var(--kb-ring);
+}
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus-visible {
+  outline: 2px solid var(--kb-accent);
+  outline-offset: 2px;
 }
 
 /* Hide scrollbar utility (MUI Tabs style) */

@@ -163,6 +163,8 @@ export function QtyInput({ pos, product }: { pos: PosCounterState; product: Prod
       Qty
       <input
         autoFocus
+        data-own-keys
+        data-own-focus
         type="text"
         inputMode="decimal"
         value={value}

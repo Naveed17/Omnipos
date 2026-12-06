@@ -205,6 +205,7 @@ export function CommandBar({
         <BarcodeScanner20Regular style={{ color: F.textSecondary, width: 16, height: 16, flexShrink: 0 }} />
         <input
           ref={scannerInputRef}
+          data-own-focus
           value={barcodeInput}
           onChange={(e) => setBarcodeInput(e.target.value)}
           onFocus={() => { if (isSearchMode) setIsSearchMode(false); }}
@@ -256,6 +257,9 @@ export function CommandBar({
         <Search20Regular style={{ color: isSearchMode ? F.accentRed : F.textSecondary, width: 16, height: 16, flexShrink: 0 }} />
         <input
           ref={searchInputRef}
+          // Arrows / Enter pick search results here; the box draws its own focus.
+          data-own-keys
+          data-own-focus
           value={searchTerm}
           onChange={(e) => {
             setSearchTerm(e.target.value);
