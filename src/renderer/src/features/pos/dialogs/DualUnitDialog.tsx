@@ -50,12 +50,36 @@ export function DualUnitDialog({ pos }: { pos: PosCounterState }) {
     }
   };
 
+  const qtyInputRef = React.useRef<HTMLInputElement>(null);
+
+  // Keyboard: Left / Right pick the unit, Up / Down change the quantity, digits type it, Enter adds.
   useEffect(() => {
     if (!dualUnitProduct) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Enter') {
         e.preventDefault();
         handleConfirm();
+        return;
+      }
+      if (!conv || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        const i = Math.max(0, conv.units.findIndex((u) => u.key === selectedUnit));
+        const next = conv.units[Math.min(conv.units.length - 1, Math.max(0, i + (e.key === 'ArrowRight' ? 1 : -1)))];
+        if (next) setSelectedUnit(next.key);
+        return;
+      }
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        setQty((prev) => Math.max(1, (prev || 0) + (e.key === 'ArrowUp' ? 1 : -1)));
+        qtyInputRef.current?.focus();
+        return;
+      }
+      // A digit typed while focus is elsewhere in the dialog goes into the quantity box.
+      if (/^[0-9]$/.test(e.key) && document.activeElement !== qtyInputRef.current) {
+        e.preventDefault();
+        setQty(Number(e.key));
+        qtyInputRef.current?.focus();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -293,22 +317,19 @@ export function DualUnitDialog({ pos }: { pos: PosCounterState }) {
               <Subtract20Regular />
             </button>
             <input
+              ref={qtyInputRef}
               type="number"
               min={1}
-              value={qty}
+              value={qty || ''}
               autoFocus
               aria-label="Quantity"
-              title="Up / Down change the unit · Enter adds"
+              title="Type the quantity · ↑ ↓ change it · ← → change the unit · Enter adds"
               onFocus={(e) => e.currentTarget.select()}
-              onKeyDown={(e) => {
-                // Keyboard: Up / Down pick the selling unit, typing sets the quantity, Enter adds.
-                if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
-                e.preventDefault();
-                const i = conv.units.findIndex((u) => u.key === selectedUnit);
-                const next = conv.units[Math.min(conv.units.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))];
-                if (next) setSelectedUnit(next.key);
+              // Empty while typing (0); Enter / Add do nothing until there is a quantity.
+              onChange={(e) => {
+                const n = parseInt(e.target.value, 10);
+                setQty(isNaN(n) ? 0 : Math.max(0, n));
               }}
-              onChange={(e) => setQty(Math.max(1, parseInt(e.target.value, 10) || 1))}
               style={{
                 flex: 1,
                 height: '100%',
@@ -379,6 +400,36 @@ export function DualUnitDialog({ pos }: { pos: PosCounterState }) {
               PKR {lineTotal.toLocaleString()}
             </div>
           </div>
+        </div>
+
+        {/* Keyboard help */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '6px 14px', fontSize: '11px', color: F.textSecondary }}>
+          {[
+            ['← →', 'unit'],
+            ['0–9', 'type qty'],
+            ['↑ ↓', 'qty ±1'],
+            ['Enter', 'add'],
+            ['Esc', 'close'],
+          ].map(([k, label]) => (
+            <span key={k} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+              <kbd
+                style={{
+                  fontFamily: F.font,
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  padding: '1px 6px',
+                  borderRadius: '4px',
+                  border: `1px solid ${F.border}`,
+                  borderBottomWidth: '2px',
+                  backgroundColor: F.bgSubtle,
+                  color: F.textPrimary,
+                }}
+              >
+                {k}
+              </kbd>
+              {label}
+            </span>
+          ))}
         </div>
 
         {/* Footer Actions */}
