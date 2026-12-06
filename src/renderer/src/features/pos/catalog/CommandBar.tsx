@@ -257,8 +257,6 @@ export function CommandBar({
           }}
           placeholder={isSearchMode ? 'Type item name, salt, SKU…' : 'Search items (F6)'}
           aria-label="Search items"
-          aria-controls="pos-search-results"
-          aria-activedescendant={isSearchMode && searchResults.length ? `pos-search-result-${searchActiveIndex}` : undefined}
           style={inputStyle}
         />
         {searchTerm && (

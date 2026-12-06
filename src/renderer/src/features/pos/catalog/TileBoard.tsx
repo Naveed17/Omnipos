@@ -846,7 +846,9 @@ function ItemTile({
 
   return (
     <div
-      style={{ position: 'relative', minWidth: 0, gridColumn: isWide ? 'span 2' : undefined }}
+      data-search-id={product.id}
+      data-search-active={pos.searchActiveId === product.id || undefined}
+      style={{ position: 'relative', minWidth: 0, gridColumn: isWide ? 'span 2' : undefined, borderRadius: '12px' }}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       onContextMenu={(e) => {

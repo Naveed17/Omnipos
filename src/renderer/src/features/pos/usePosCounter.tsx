@@ -450,10 +450,17 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
   }, [activeCategory, checkScrollButtons]);
   const filteredProducts = React.useMemo(() => {
     const q = searchTerm.toLowerCase().trim();
-    return products.filter((p) => {
+    const matches = products.filter((p) => {
       const matchesCategory = activeCategory === 'All' || p.category === activeCategory;
       return sellableOnCounter(p, module) && productMatchesSearch(p, q) && matchesCategory;
     });
+    if (!q) return matches;
+    // An exact SKU / barcode / name match comes first, so Enter in search picks it straight away.
+    const isExact = (p: Product) =>
+      (!!p.skuCode && p.skuCode.toLowerCase() === q) ||
+      (!!p.barcode && p.barcode.toLowerCase() === q) ||
+      p.name.toLowerCase() === q;
+    return [...matches.filter(isExact), ...matches.filter((p) => !isExact(p))];
   }, [products, module, searchTerm, activeCategory]);
   /* Keyboard search mode (F6): the catalog stands out, the sidebar and the order pane blur */
   const [isSearchMode, setIsSearchMode] = useState(false);
@@ -466,21 +473,12 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
     searchInputRef.current?.select();
     setIsSearchMode(true);
   }, []);
-  // Search results ignore the category (the tile board keeps its own), variants decoded for the picker.
-  // An exact SKU / barcode / name match comes first, so Enter still picks it like before.
-  const searchResults = React.useMemo(() => {
-    const q = searchTerm.toLowerCase().trim();
-    if (!q) return [];
-    const isExact = (p: Product) =>
-      (!!p.skuCode && p.skuCode.toLowerCase() === q) ||
-      (!!p.barcode && p.barcode.toLowerCase() === q) ||
-      p.name.toLowerCase() === q;
-    const matches = products.filter((p) => sellableOnCounter(p, module) && productMatchesSearch(p, q));
-    return [...matches.filter(isExact), ...matches.filter((p) => !isExact(p))].map(decodeProductVariants);
-  }, [products, module, searchTerm]);
+  // Search results are the cards the catalog shows (tile board or item list), in the same order.
+  const searchResults = searchTerm.trim() ? filteredProducts : [];
   /** Highlighted search result (Up / Down) and the plain item waiting for its quantity (Enter). */
   const [searchActiveIndex, setSearchActiveIndex] = useState(0);
   const [searchQtyProduct, setSearchQtyProduct] = useState<Product | null>(null);
+  const searchActiveId = isSearchMode ? searchResults[Math.min(searchActiveIndex, searchResults.length - 1)]?.id ?? null : null;
   React.useEffect(() => {
     setSearchActiveIndex(0);
     setSearchQtyProduct(null);
@@ -965,7 +963,8 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
    * Search mode, Enter on a result. Weighed, pack and variant items open their own dialog (same
    * order as a tile tap); a plain item returns 'qty' so the results list asks for the quantity.
    */
-  const openSearchResult = React.useCallback((product: Product): 'qty' | 'dialog' | 'blocked' => {
+  const openSearchResult = React.useCallback((rawProduct: Product): 'qty' | 'dialog' | 'blocked' => {
+    const product = decodeProductVariants(rawProduct); // variants may be stored in the description
     const isFood = product.module === 'fastfood';
     const hasVariants = !!product.variants && product.variants.length > 0;
     const isOut = !isFood && product.openingStock !== null && product.openingStock !== undefined && product.openingStock <= 0;
@@ -1670,6 +1669,7 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
     searchResults,
     searchActiveIndex,
     setSearchActiveIndex,
+    searchActiveId,
     searchQtyProduct,
     setSearchQtyProduct,
     openSearchResult,

@@ -319,6 +319,8 @@ export function ProductCatalog({ pos, highlightSelected = true }: { pos: PosCoun
                   return (
                     <div
                       key={product.id}
+                      data-search-id={product.id}
+                      data-search-active={pos.searchActiveId === product.id || undefined}
                       onClick={() => {
                         if (isOut) return;
                         if (isWeightItem) {
@@ -716,8 +718,13 @@ export function ProductCatalog({ pos, highlightSelected = true }: { pos: PosCoun
                 const isWeightItem = isWeighableOrLiquid(product.unit) || product.pricingType === 'perkg' || product.pricingType === 'amountse';
 
                 return (
-                  <FastFoodVisualCard
+                  <div
                     key={product.id}
+                    data-search-id={product.id}
+                    data-search-active={pos.searchActiveId === product.id || undefined}
+                    style={{ display: 'flex', flexDirection: 'column', minWidth: 0, borderRadius: '12px' }}
+                  >
+                  <FastFoodVisualCard
                     product={product}
                     isSelected={isSelected}
                     isDark={isDark}
@@ -736,6 +743,7 @@ export function ProductCatalog({ pos, highlightSelected = true }: { pos: PosCoun
                     setDualUnitProduct={setDualUnitProduct}
                     getUnitConversion={getUnitConversion}
                   />
+                  </div>
                 );
               })
             )}
