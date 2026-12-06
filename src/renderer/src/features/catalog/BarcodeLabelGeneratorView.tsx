@@ -371,7 +371,7 @@ export function BarcodeLabelGeneratorView(): React.JSX.Element {
   const storeSettings = useMemo(() => {
     return storage.getItem<StoreSettings>(KEYS.storeSettings, {
       storeName: 'OmniPos Retail',
-      phone: '+92 300 1234567',
+      phone: '',
       address: '',
       headerNote: '',
       footerNote: '',

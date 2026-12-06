@@ -110,7 +110,7 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
   const [storeSettings, setStoreSettings] = useState<StoreSettings>(() => {
     return storage.getItem<StoreSettings>(KEYS.storeSettings, {
       storeName: module === 'fastfood' ? 'OMNIPOS RESTAURANT' : 'OMNIPOS RETAIL',
-      phone: '+92 300 1234567',
+      phone: '',
       address: '',
       headerNote: 'Order Fresh • Eat Fresh',
       footerNote: 'Thank you for shopping with us!',
@@ -137,7 +137,7 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
   const refreshStoreSettings = React.useCallback(() => {
     const updated = storage.getItem<StoreSettings>(KEYS.storeSettings, {
       storeName: module === 'fastfood' ? 'OMNIPOS RESTAURANT' : 'OMNIPOS RETAIL',
-      phone: '+92 300 1234567',
+      phone: '',
       address: '',
       headerNote: 'Order Fresh • Eat Fresh',
       footerNote: 'Thank you for shopping with us!',

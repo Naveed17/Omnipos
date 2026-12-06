@@ -96,8 +96,8 @@ export function QuotationsView(): React.JSX.Element {
   const storeSettings = useMemo(() => {
     return storage.getItem<StoreSettings>(KEYS.storeSettings, {
       storeName: 'OmniPos Retail & Solutions',
-      phone: '+92 300 1234567',
-      address: 'Main Commercial Area',
+      phone: '',
+      address: '',
       headerNote: 'Quality Products • Professional Service',
       footerNote: 'Thank you for your business!',
       paperWidth: '80mm',

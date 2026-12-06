@@ -156,8 +156,8 @@ function readLogoFile(file: File): Promise<string> {
 
 const defaultSettings: StoreSettings = {
   storeName: 'Omnipos Restaurant & Cafe',
-  phone: '+92 300 1234567',
-  address: 'Shop #12, Commercial Area, Main Boulevard',
+  phone: '',
+  address: '',
   headerNote: 'Order Fresh • Eat Fresh',
   footerNote: 'Thank you for your visit! Goods once sold are not refundable.',
   paperWidth: '80mm',
@@ -172,7 +172,7 @@ const defaultSettings: StoreSettings = {
   currency: 'PKR',
   taxPercent: 0,
   paymentQrTitle: 'Omnipos Store',
-  paymentQrNumber: '0300 1234567',
+  paymentQrNumber: '',
   paymentQrType: 'raast',
   paymentQrImage: '',
   showPaymentQrOnInvoice: true,

@@ -9,12 +9,32 @@
 
 const isBrowser = typeof window !== "undefined";
 
+/**
+ * Sample contact details the settings page used to start with. Saved with the store's own name,
+ * they printed a made-up phone and address on invoices, so they are read as "not set".
+ */
+const SAMPLE_STORE_VALUES: Record<string, string[]> = {
+  phone: ['+92 300 1234567'],
+  address: ['Shop #12, Commercial Area, Main Boulevard', 'Main Commercial Area'],
+  paymentQrNumber: ['0300 1234567'],
+};
+
+function withoutSampleStoreValues<T>(value: T): T {
+  if (!value || typeof value !== "object") return value;
+  const out: any = { ...(value as any) };
+  for (const [field, samples] of Object.entries(SAMPLE_STORE_VALUES)) {
+    if (typeof out[field] === "string" && samples.includes(out[field].trim())) out[field] = "";
+  }
+  return out;
+}
+
 function readRaw<T>(key: string, fallback: T): T {
   if (!isBrowser) return fallback;
   try {
     const raw = window.localStorage.getItem(key);
-    if (raw === null) return fallback;
-    return JSON.parse(raw) as T;
+    if (raw === null) return key === "pos.storeSettings" ? withoutSampleStoreValues(fallback) : fallback;
+    const parsed = JSON.parse(raw) as T;
+    return key === "pos.storeSettings" ? withoutSampleStoreValues(parsed) : parsed;
   } catch {
     return fallback;
   }
