@@ -114,6 +114,35 @@ export interface StoreSettings {
   licenseNo?: string;
   /** Counter / POS code printed as "Pos: …" (invoice design); empty = the cashier's name */
   posCounterName?: string;
+  /** Store logo printed at the top of the receipt (PNG data URL, resized on upload) */
+  receiptLogo?: string;
+  receiptLogoSize?: 'small' | 'medium' | 'large';
+}
+
+/** Reads an image file, puts it on white (thermal paper has no transparency) and caps it at 480 px wide. */
+function readLogoFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error);
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Not an image'));
+      img.onload = () => {
+        const scale = Math.min(1, 480 / img.width);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return resolve(String(reader.result));
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/png'));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 const defaultSettings: StoreSettings = {
@@ -173,6 +202,7 @@ export function AdminSettingsView(): React.JSX.Element {
   );
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [googleQrPreview, setGoogleQrPreview] = useState<string>('');
+  const logoInputRef = React.useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const effectiveUrl = getEffectiveGoogleQrUrl(settings);
@@ -1452,6 +1482,62 @@ export function AdminSettingsView(): React.JSX.Element {
                     Urdu receipts keep the classic layout. Choose English or Bilingual to print the invoice.
                   </div>
                 )}
+              </div>
+
+              {/* Store logo at the top of the receipt */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '16px' }}>
+                <Label style={{ fontSize: '13px', fontWeight: 600 }}>Store logo (optional)</Label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                  {settings.receiptLogo && (
+                    <img
+                      src={settings.receiptLogo}
+                      alt="Store logo"
+                      style={{ width: '64px', height: '64px', objectFit: 'contain', border: '1px solid #E2E8F0', borderRadius: '6px', background: '#FFFFFF' }}
+                    />
+                  )}
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/bmp,image/gif"
+                    style={{ display: 'none' }}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      try {
+                        const dataUrl = await readLogoFile(file);
+                        setSettings((prev) => ({ ...prev, receiptLogo: dataUrl }));
+                      } catch {
+                        notifyError('Could not read this image. Try a PNG or JPG file.');
+                      }
+                    }}
+                  />
+                  <Button size="small" onClick={() => logoInputRef.current?.click()}>
+                    {settings.receiptLogo ? 'Change logo' : 'Upload logo'}
+                  </Button>
+                  {settings.receiptLogo && (
+                    <>
+                      <div style={{ minWidth: '150px' }}>
+                        <CustomSelect
+                          label="Logo size"
+                          value={settings.receiptLogoSize || 'medium'}
+                          onChange={(val) => setSettings({ ...settings, receiptLogoSize: val as 'small' | 'medium' | 'large' })}
+                          options={[
+                            { value: 'small', label: 'Small' },
+                            { value: 'medium', label: 'Medium' },
+                            { value: 'large', label: 'Large' },
+                          ]}
+                        />
+                      </div>
+                      <Button size="small" appearance="subtle" onClick={() => setSettings({ ...settings, receiptLogo: '' })}>
+                        Remove logo
+                      </Button>
+                    </>
+                  )}
+                </div>
+                <Caption1 style={{ color: 'rgba(128, 128, 128, 0.85)' }}>
+                  Prints at the top of the receipt. A black and white logo prints clearest on thermal paper.
+                </Caption1>
               </div>
 
               {/* Footer lines: one per row, printed at the bottom of the receipt */}

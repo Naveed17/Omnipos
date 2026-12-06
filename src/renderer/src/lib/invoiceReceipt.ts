@@ -3,7 +3,7 @@ import type { StoreSettings } from '@/features/admin/AdminSettingsView';
 
 /**
  * "Invoice" receipt design (Settings → Printer and billing → Receipt design): the pharmacy-style
- * thermal invoice — INVOICE title, store block with PH# and license no, POS / mode of payment,
+ * thermal invoice — optional logo, INVOICE title, store block with PH# and license no, POS code,
  * receipt # and date, a Sr / Product / Qty / Price / Disc / Amt table, Total, Adjustment
  * (rounding) and Net Total, then the footer lines (one per line of the footer note).
  */
@@ -37,15 +37,6 @@ function invoiceDate(iso?: string): string {
   const d = new Date(iso || Date.now());
   const h12 = d.getHours() % 12 || 12;
   return `${pad(d.getDate())}-${MONTHS[d.getMonth()]}-${d.getFullYear()} ${pad(h12)}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ${d.getHours() < 12 ? 'AM' : 'PM'}`;
-}
-
-function modeOfPayment(raw: string): string {
-  const m = raw.toLowerCase();
-  if (m.includes('khata') || m.includes('credit')) return 'Credit Sales';
-  if (m.includes('card')) return 'Card Sales';
-  if (m.includes('online') || m.includes('bank')) return 'Online Sales';
-  if (m.includes('split')) return 'Split Payment';
-  return 'Cash Sales';
 }
 
 /** Lines of the footer note: one per line (a "|" also starts a new line). */
@@ -83,7 +74,6 @@ export function generateInvoiceReceiptHtml(order: Order, options?: InvoiceReceip
   const netTotal = typeof order.totalAmount === 'number' ? order.totalAmount : Math.round(totalAmt);
   const adjustment = netTotal - totalAmt;
 
-  const mop = modeOfPayment(options?.paymentMode || order.paymentMode || 'cash');
   const pos = s.posCounterName || options?.cashierName || order.createdBy || '';
   const receiptNo = order.id ? order.id.replace(/[^a-z0-9]/gi, '').slice(-6).toUpperCase() : '000000';
   const customer =
@@ -121,6 +111,10 @@ export function generateInvoiceReceiptHtml(order: Order, options?: InvoiceReceip
       background: #fff !important; font-size: ${is58mm ? '10px' : '11px'}; line-height: 1.3; overflow: hidden;
     }
     .center { text-align: center; }
+    .logo { display: block; margin: 0 auto 4px; object-fit: contain; max-width: 100%; }
+    .logo-small { max-height: ${is58mm ? '28px' : '36px'}; }
+    .logo-medium { max-height: ${is58mm ? '44px' : '56px'}; }
+    .logo-large { max-height: ${is58mm ? '64px' : '80px'}; }
     .title { font-size: ${is58mm ? '11px' : '12px'}; letter-spacing: 1px; font-weight: 600; }
     .store { font-size: ${is58mm ? '14px' : '16px'}; font-weight: 900; margin-top: 4px; }
     .store-ur { font-size: 13px; font-weight: 800; font-family: 'Urdu Typesetting', Tahoma, sans-serif; }
@@ -150,6 +144,7 @@ export function generateInvoiceReceiptHtml(order: Order, options?: InvoiceReceip
 </head>
 <body>
   <div class="center">
+    ${s.receiptLogo ? `<img class="logo logo-${s.receiptLogoSize || 'medium'}" src="${s.receiptLogo}" alt="" />` : ''}
     <div class="title">INVOICE</div>
     <div class="store">${esc(s.storeName || 'Omnipos Store')}</div>
     ${s.storeNameUrdu ? `<div class="store-ur">${esc(s.storeNameUrdu)}</div>` : ''}
@@ -158,11 +153,8 @@ export function generateInvoiceReceiptHtml(order: Order, options?: InvoiceReceip
     ${s.licenseNo ? `<div class="sub">License No ${esc(s.licenseNo)}</div>` : ''}
   </div>
 
-  <div class="meta">
-    <span>${pos ? `Pos: ${esc(pos)}` : ''}</span>
-    <span>Mop : ${mop}</span>
-  </div>
-  <div class="meta-line">Receipt # ${esc(receiptNo)}</div>
+  ${pos ? `<div class="meta-line" style="margin-top: 8px">Pos: ${esc(pos)}</div>` : ''}
+  <div class="meta-line"${pos ? '' : ' style="margin-top: 8px"'}>Receipt # ${esc(receiptNo)}</div>
   <div class="meta-line">Date: ${invoiceDate(order.createdAt)}</div>
   ${customer ? `<div class="meta-line">Customer: ${esc(customer)}</div>` : ''}
 
