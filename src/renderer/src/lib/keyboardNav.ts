@@ -31,7 +31,8 @@ const FOCUSABLE = [
  * (Lists, menus and tab lists that move with the arrows call preventDefault, so they need no entry:
  * where they do not, as in a plain row of tab buttons, the arrows here move between them.)
  */
-const OWN_ARROW_ROLES = new Set(['radiogroup', 'radio', 'slider', 'spinbutton', 'combobox', 'grid', 'gridcell', 'tree', 'treeitem', 'separator']);
+// (Native radios and sliders are inputs, handled by their type; a row of role=radio buttons is not.)
+const OWN_ARROW_ROLES = new Set(['spinbutton', 'combobox', 'grid', 'gridcell', 'tree', 'treeitem', 'separator']);
 
 /** Input types where the arrow keys change the value. */
 const VALUE_ARROW_TYPES = new Set(['number', 'date', 'time', 'datetime-local', 'month', 'week', 'range', 'radio', 'color']);
@@ -51,8 +52,9 @@ function ownsArrows(el: Element): boolean {
   for (let n: Element | null = el; n; n = n.parentElement) {
     const role = n.getAttribute('role');
     if (role === 'dialog' || role === 'alertdialog') return false;
-    // A closed dropdown button lets the arrows move on to the next field.
-    if (role === 'combobox' && !(n instanceof HTMLInputElement) && n.getAttribute('aria-expanded') !== 'true') return false;
+    // A closed dropdown lets the arrows move on to the next field (one that opens on Down
+    // calls preventDefault, so this never steals its key).
+    if (role === 'combobox' && n.getAttribute('aria-expanded') !== 'true') return false;
     if (role && OWN_ARROW_ROLES.has(role)) return true;
   }
   return false;
@@ -138,14 +140,15 @@ function focusEl(el: HTMLElement) {
   }
 }
 
-const LANDMARK = 'nav,aside,header,footer,main,[role="navigation"],[role="complementary"],[role="main"],[role="dialog"],[role="alertdialog"]';
+/** The app's panes: the sidebar, the page, a dialog (a tab bar's own <nav> inside a page is not one). */
+const LANDMARK = '[data-app-sidebar],main,[role="main"],[role="dialog"],[role="alertdialog"]';
 
 /**
  * Nearest control in an arrow direction: distance between centres along the arrow, plus double
  * the sideways gap (none when the two overlap sideways, so a control straight below wins).
  * Among controls straight below / above, the one whose left edge lines up wins (reading order).
- * Up / Down stay in the same landmark (the sidebar, a pane) while it has a control that way:
- * only Left / Right cross over to the next pane.
+ * Up / Down stay in the same landmark (the sidebar, a pane): only Left / Right cross over to the
+ * next pane.
  */
 function nearestInDirection(from: HTMLElement, list: HTMLElement[], key: string): HTMLElement | null {
   const a = from.getBoundingClientRect();
@@ -157,6 +160,7 @@ function nearestInDirection(from: HTMLElement, list: HTMLElement[], key: string)
   let bestScore = Infinity;
   for (const el of list) {
     if (el === from || el.contains(from) || from.contains(el)) continue;
+    if (vertical && el.closest(LANDMARK) !== home) continue;
     const b = el.getBoundingClientRect();
     const bx = b.left + b.width / 2;
     const by = b.top + b.height / 2;
@@ -189,7 +193,7 @@ function nearestInDirection(from: HTMLElement, list: HTMLElement[], key: string)
     let score = main + side;
     // Same row (Left / Right) or same column (Up / Down) first, however far along it is.
     if (vertical ? !overlapX : !overlapY) score += 10000;
-    if (vertical && el.closest(LANDMARK) !== home) score += 100000;
+
     if (score < bestScore) {
       bestScore = score;
       best = el;

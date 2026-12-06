@@ -111,6 +111,8 @@ th:not([data-print-doc] th),
   outline: 2px solid var(--kb-accent);
   outline-offset: 2px;
 }
+/* Fluent controls draw their own focus ring in this colour: make it the same accent */
+.fui-FluentProvider { --colorStrokeFocus2: var(--kb-accent) !important; }
 
 /* ── Keyboard use (lib/keyboardNav.ts moves focus with the arrows and Enter) ──
    The control that has the keyboard must be easy to spot:

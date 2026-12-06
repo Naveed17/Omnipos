@@ -1,6 +1,7 @@
 import React from 'react';
 import { Combobox, Option, makeStyles, tokens } from '@fluentui/react-components';
 import { DatePicker } from '@fluentui/react-datepicker-compat';
+import { focusNextField } from '@/lib/keyboardNav';
 
 /**
  * Date field built on the Fluent UI DatePicker (calendar flyout, typed input), used everywhere
@@ -96,7 +97,21 @@ export function CustomDateField({
 }: CustomDateFieldProps): React.JSX.Element {
   const styles = useStyles();
   return (
-    <div className={className ? `${styles.container} ${className}` : styles.container}>
+    <div
+      className={className ? `${styles.container} ${className}` : styles.container}
+      // With the calendar closed, Enter moves on to the next field like every other field (the
+      // DatePicker would open its calendar instead; it reads the typed date on blur). Down or a
+      // click opens the calendar; with it open, Enter picks the day as before.
+      onKeyDownCapture={(e) => {
+        const input = e.target as HTMLElement;
+        if (e.key !== 'Enter' || e.altKey || e.ctrlKey || e.metaKey || !(input instanceof HTMLInputElement)) return;
+        if (input.getAttribute('aria-expanded') === 'true') return;
+        if (focusNextField(input, e.shiftKey)) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+    >
       {label && (
         <span className={styles.label}>
           {label}
