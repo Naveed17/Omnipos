@@ -46,8 +46,14 @@ export function CatalogPane({ pos }: { pos: PosCounterState }) {
         flexDirection: 'column',
         overflow: 'hidden',
         zIndex: pos.isSearchMode ? 1 : undefined,
-        boxShadow: pos.isSearchMode ? `inset 0 0 0 2px ${pos.F.accentRed}` : 'none',
-        transition: 'box-shadow 0.167s cubic-bezier(0, 0, 0, 1)',
+        // Search mode: a soft lift instead of a border — a drop shadow over the blurred order pane
+        // and a faint inner glow, so the pane stands out without a hard edge.
+        boxShadow: pos.isSearchMode
+          ? pos.isDark
+            ? '0 12px 40px rgba(0,0,0,0.55), 0 2px 10px rgba(0,0,0,0.35), inset 0 0 0 1px rgba(255,255,255,0.06), inset 0 0 32px rgba(255,77,100,0.06)'
+            : '0 12px 40px rgba(15,23,42,0.16), 0 2px 10px rgba(15,23,42,0.08), inset 0 0 0 1px rgba(15,23,42,0.04), inset 0 0 32px rgba(229,25,55,0.05)'
+          : 'none',
+        transition: 'box-shadow 0.25s cubic-bezier(0, 0, 0, 1)',
       }}
     >
       {/* Scanner, search, mode and view switches in one row */}
