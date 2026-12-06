@@ -830,12 +830,13 @@ function ItemTile({
   };
 
   const lift = hover && !isOut;
+  // Items in the order: light red fill and a red bar on the left (like the order list), no outline.
   let borderColor = F.border;
-  if (active) borderColor = accent;
-  else if (lift) borderColor = isDark ? '#4A4A4A' : '#D0D0D0';
+  if (lift) borderColor = isDark ? '#4A4A4A' : '#D0D0D0';
   let shadow = F.shadowCard;
-  if (active) shadow = `inset 0 0 0 1px ${accent}`;
-  else if (lift) shadow = isDark ? '0 6px 16px rgba(0,0,0,0.4)' : '0 6px 16px rgba(15,23,42,0.08)';
+  if (lift) shadow = isDark ? '0 6px 16px rgba(0,0,0,0.4)' : '0 6px 16px rgba(15,23,42,0.08)';
+  if (active) shadow = `inset 4px 0 0 ${accent}${lift ? `, ${shadow}` : ''}`;
+  const activeFill = isDark ? 'rgba(255,77,100,0.12)' : '#FFF1F3';
 
   // Quick-key options: right-click (or long-press on touch) or the ⋮ button.
   const tags = parseTags(rawProduct.tags);
@@ -869,7 +870,7 @@ function ItemTile({
         padding: '10px 12px 10px 10px',
         border: `1px solid ${borderColor}`,
         borderRadius: '12px',
-        background: isOut ? F.bgSubtle : F.bgCard,
+        background: isOut ? F.bgSubtle : active ? activeFill : F.bgCard,
         boxShadow: shadow,
         color: F.textPrimary,
         fontFamily: F.font,
