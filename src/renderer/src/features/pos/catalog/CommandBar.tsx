@@ -229,14 +229,28 @@ export function CommandBar({
       </form>
 
       {/* Catalog search: typing (or F6) turns on search mode, the results list takes the keys */}
+      {/* Same look as the scan box; it grows into the free space up to the buttons.
+          Every border key is set in both states: dropping one makes the browser fall back
+          to its default (thick, dark) border. */}
       <div
         style={{
-          ...textBox,
-          flex: isSearchMode ? '0 1 320px' : '0 1 220px',
-          minWidth: '150px',
-          ...(isSearchMode
-            ? { borderColor: F.accentRed, borderBottomWidth: '2px', boxShadow: `0 0 0 3px ${isDark ? 'rgba(255,77,100,0.25)' : 'rgba(229,25,55,0.15)'}` }
-            : {}),
+          display: textBox.display,
+          alignItems: textBox.alignItems,
+          gap: textBox.gap,
+          height: textBox.height,
+          padding: textBox.padding,
+          boxSizing: textBox.boxSizing,
+          backgroundColor: textBox.backgroundColor,
+          borderRadius: textBox.borderRadius,
+          flex: '1 1 280px',
+          minWidth: '180px',
+          maxWidth: '560px',
+          borderStyle: 'solid',
+          borderWidth: '1px',
+          borderColor: isSearchMode ? F.accentRed : F.border,
+          borderBottomColor: isSearchMode || searchTerm ? F.accentRed : textBox.borderBottomColor,
+          borderBottomWidth: isSearchMode || searchTerm ? '2px' : '1px',
+          boxShadow: isSearchMode ? `0 0 0 3px ${isDark ? 'rgba(255,77,100,0.25)' : 'rgba(229,25,55,0.15)'}` : 'none',
         }}
       >
         <Search20Regular style={{ color: isSearchMode ? F.accentRed : F.textSecondary, width: 16, height: 16, flexShrink: 0 }} />
