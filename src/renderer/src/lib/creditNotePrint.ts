@@ -1,6 +1,7 @@
 import type { Order, OrderRefund } from '@shared/types';
 import { billPriceFactor, lineRefundValue, parseRefundItems } from '@shared/refunds';
 import { KEYS, storage } from './storage';
+import { printDocument } from './printDocument';
 
 interface StoreHeader {
   storeName?: string;
@@ -83,10 +84,6 @@ export function printCreditNote(refund: OrderRefund, order?: Order | null): bool
   <script>window.onload = function () { window.focus(); window.print(); };</script>
 </body></html>`;
 
-  const w = window.open('', '_blank', 'width=420,height=700');
-  if (!w) return false;
-  w.document.open();
-  w.document.write(html);
-  w.document.close();
+  void printDocument(html, 'Credit Note');
   return true;
 }

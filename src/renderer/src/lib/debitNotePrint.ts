@@ -1,4 +1,5 @@
 import { KEYS, storage } from './storage';
+import { printDocument } from './printDocument';
 
 const esc = (v: unknown) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -86,10 +87,6 @@ export function printDebitNote(dn: DebitNote): boolean {
   <div class="sign"><span>Store</span><span>Supplier representative</span></div>
   <script>window.onload = function () { window.focus(); window.print(); };</script>
 </body></html>`;
-  const w = window.open('', '_blank', 'width=900,height=800');
-  if (!w) return false;
-  w.document.open();
-  w.document.write(html);
-  w.document.close();
+  void printDocument(html, 'Debit Note');
   return true;
 }

@@ -1,6 +1,72 @@
 import { BrowserWindow, ipcMain } from 'electron';
+import { promises as fs } from 'fs';
+import os from 'os';
+import path from 'path';
+
+/**
+ * A4 documents (purchase invoice, GRN, debit / credit notes, statements, sale invoices,
+ * quotations): render the HTML to a PDF and open it in a preview window. Chromium's PDF viewer
+ * shows the real pages and has Print (with its own preview and printer choice) and Save, which
+ * the Windows dialog opened by window.print() in a hidden frame could not ("No preview available").
+ * Without `html`, the sender window itself is rendered with its print CSS.
+ */
+async function openPrintPreview(
+  senderWin: BrowserWindow | null,
+  options: { html?: string; title?: string; landscape?: boolean },
+): Promise<{ ok: boolean; error?: string }> {
+  let renderWin: BrowserWindow | null = null;
+  try {
+    let target = senderWin?.webContents;
+    if (options.html) {
+      renderWin = new BrowserWindow({
+        show: false,
+        width: 900,
+        height: 1200,
+        webPreferences: { javascript: false, sandbox: true, contextIsolation: true },
+      });
+      await renderWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(options.html)}`);
+      await new Promise((r) => setTimeout(r, 300)); // fonts and images
+      target = renderWin.webContents;
+    }
+    if (!target) return { ok: false, error: 'Nothing to print' };
+
+    const pdf = await target.printToPDF({
+      pageSize: 'A4',
+      landscape: !!options.landscape,
+      printBackground: true,
+      preferCSSPageSize: true,
+      margins: { marginType: 'default' },
+    });
+    const safe = (options.title || 'Document').replace(/[^a-z0-9 _-]+/gi, '').trim().slice(0, 60) || 'Document';
+    const file = path.join(os.tmpdir(), `Omnipos ${safe} ${Date.now()}.pdf`);
+    await fs.writeFile(file, pdf);
+
+    const preview = new BrowserWindow({
+      width: 960,
+      height: 900,
+      title: options.title || 'Print preview',
+      autoHideMenuBar: true,
+      parent: senderWin || undefined,
+      webPreferences: { plugins: true, sandbox: true, contextIsolation: true },
+    });
+    preview.on('closed', () => {
+      setTimeout(() => void fs.unlink(file).catch(() => {}), 60_000);
+    });
+    await preview.loadFile(file);
+    return { ok: true };
+  } catch (err: any) {
+    console.error('[Print IPC] Preview error:', err);
+    return { ok: false, error: err?.message || String(err) };
+  } finally {
+    if (renderWin && !renderWin.isDestroyed()) renderWin.destroy();
+  }
+}
 
 export function registerPrintIpc(): void {
+  ipcMain.handle('print:preview', async (event, options?: { html?: string; title?: string; landscape?: boolean }) =>
+    openPrintPreview(BrowserWindow.fromWebContents(event.sender), options || {}),
+  );
+
   ipcMain.handle('print:get-printers', async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return [];

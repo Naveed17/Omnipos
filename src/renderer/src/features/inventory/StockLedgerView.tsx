@@ -1,4 +1,6 @@
 import React, { useMemo, useState } from 'react';
+import { printDocument } from '@/lib/printDocument';
+import { KEYS, storage } from '@/lib/storage';
 import {
   makeStyles,
   tokens,
@@ -346,6 +348,9 @@ export function StockLedgerView(): React.JSX.Element {
       `;
     }).join('');
 
+    const ledgerStore: any = storage.getItem<any>(KEYS.storeSettings, {}) || {};
+    const escHtml = (v: unknown) =>
+      String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const htmlContent = `
       <!DOCTYPE html>
       <html>
@@ -479,10 +484,13 @@ export function StockLedgerView(): React.JSX.Element {
         <!-- Header -->
         <div class="header">
           <div class="brand-wrap">
-            <div class="logo-badge">OP</div>
+            ${ledgerStore.receiptLogo
+              ? `<img src="${ledgerStore.receiptLogo}" alt="" style="max-height:52px;max-width:120px;object-fit:contain" />`
+              : `<div class="logo-badge">${escHtml((ledgerStore.storeName || 'My Store').trim().slice(0, 2).toUpperCase())}</div>`}
             <div>
-              <div class="brand-title">OmniPos</div>
-              <div class="brand-sub">Enterprise POS &amp; Inventory Management</div>
+              <div class="brand-title">${escHtml(ledgerStore.storeName || 'My Store')}</div>
+              ${ledgerStore.address ? `<div class="brand-sub">${escHtml(ledgerStore.address)}</div>` : ''}
+              ${ledgerStore.phone ? `<div class="brand-sub">Ph: ${escHtml(ledgerStore.phone)}</div>` : ''}
             </div>
           </div>
           <div class="invoice-meta">
@@ -551,49 +559,15 @@ export function StockLedgerView(): React.JSX.Element {
         </div>
 
         <div class="disclaimer">
-          OmniPos Enterprise Cloud &amp; Local Node Sync · System-generated audit invoice · Verified authentic record
+          This is a computer-generated document.
         </div>
 
-        <script>
-          window.onload = function() {
-            setTimeout(function() {
-              window.focus();
-              window.print();
-            }, 300);
-          };
-        </script>
+
       </body>
       </html>
     `;
 
-    // Use invisible iframe to print cleanly without affecting or printing the main app window
-    let printFrame = document.getElementById('ledger-print-frame') as HTMLIFrameElement;
-    if (!printFrame) {
-      printFrame = document.createElement('iframe');
-      printFrame.id = 'ledger-print-frame';
-      printFrame.style.position = 'fixed';
-      printFrame.style.right = '0';
-      printFrame.style.bottom = '0';
-      printFrame.style.width = '0';
-      printFrame.style.height = '0';
-      printFrame.style.border = 'none';
-      printFrame.style.zIndex = '-9999';
-      document.body.appendChild(printFrame);
-    }
-
-    const frameDoc = printFrame.contentWindow?.document || printFrame.contentDocument;
-    if (frameDoc) {
-      frameDoc.open();
-      frameDoc.write(htmlContent);
-      frameDoc.close();
-    } else {
-      const printWindow = window.open('', '_blank', 'width=950,height=800');
-      if (printWindow) {
-        printWindow.document.open();
-        printWindow.document.write(htmlContent);
-        printWindow.document.close();
-      }
-    }
+    void printDocument(htmlContent, 'Stock Ledger Entry');
   };
 
   if (isLoading && movements.length === 0) {

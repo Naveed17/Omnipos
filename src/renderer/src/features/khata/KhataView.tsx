@@ -1,5 +1,6 @@
 import { KpiTile, PageHeader } from '@/components/win11';
 import React, { useState } from 'react';
+import { printDocument } from '@/lib/printDocument';
 import {
   makeStyles,
   mergeClasses,
@@ -311,11 +312,6 @@ export function KhataView(): React.JSX.Element {
   const printStatement = () => {
     if (!selectedKhata) return;
 
-    const printWindow = window.open('', '_blank', 'width=950,height=750');
-    if (!printWindow) {
-      notifyWarning('Please allow popups in your browser to print statement');
-      return;
-    }
 
     const totalDebits = passbookTransactions
       .filter((tx) => tx.type === 'DEBIT')
@@ -490,8 +486,8 @@ export function KhataView(): React.JSX.Element {
         <div class="customer-box">
           <div>
             <strong>${selectedKhata.name}</strong>
-            <p>Phone: ${selectedKhata.phone || 'N/A'} &nbsp;|&nbsp; CNIC: ${selectedKhata.cnic || 'N/A'}</p>
-            <p>Address: ${selectedKhata.address || 'N/A'}</p>
+            ${[selectedKhata.phone ? `Phone: ${selectedKhata.phone}` : '', selectedKhata.cnic ? `CNIC: ${selectedKhata.cnic}` : ''].filter(Boolean).length ? `<p>${[selectedKhata.phone ? `Phone: ${selectedKhata.phone}` : '', selectedKhata.cnic ? `CNIC: ${selectedKhata.cnic}` : ''].filter(Boolean).join(' &nbsp;|&nbsp; ')}</p>` : ''}
+            ${selectedKhata.address ? `<p>Address: ${selectedKhata.address}</p>` : ''}
           </div>
           <div style="text-align: right;">
             <div style="font-size: 11px; color: #6b7280; font-weight: 600; text-transform: uppercase;">Account Status</div>
@@ -536,26 +532,17 @@ export function KhataView(): React.JSX.Element {
         </table>
 
         <div class="footer">
-          <div>Omnipos Enterprise POS · Computer Generated Statement</div>
+          <div>Computer-generated statement</div>
           <div>Customer Signature: _______________________</div>
           <div>Authorized Signature: _______________________</div>
         </div>
 
-        <script>
-          window.onload = function() {
-            setTimeout(function() {
-              window.focus();
-              window.print();
-            }, 300);
-          };
-        </script>
+
       </body>
       </html>
     `;
 
-    printWindow.document.open();
-    printWindow.document.write(htmlContent);
-    printWindow.document.close();
+    void printDocument(htmlContent, `Khata Statement ${selectedKhata.name}`);
   };
 
   // Filter khatas

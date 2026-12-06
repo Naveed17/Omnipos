@@ -1,4 +1,5 @@
 import React from 'react';
+import { printCurrentView } from '@/lib/printDocument';
 import { makeStyles, mergeClasses } from '@fluentui/react-components';
 import { Quotation } from '@shared/types';
 import { StoreSettings } from '@/features/admin/AdminSettingsView';
@@ -489,16 +490,16 @@ export const QuotationPrintTemplate: React.FC<QuotationPrintTemplateProps> = ({
   onPrint,
 }) => {
   const styles = useStyles();
-  const storeName = storeSettings?.storeName || 'OmniPos Retail & Solutions';
-  const storePhone = storeSettings?.phone || '+92 300 1234567';
-  const storeAddress = storeSettings?.address || 'Main Commercial Area';
+  const storeName = storeSettings?.storeName || 'My Store';
+  const storePhone = storeSettings?.phone || '';
+  const storeAddress = storeSettings?.address || '';
   const headerNote = storeSettings?.headerNote || 'Quality Products • Reliable Service';
 
   const handleNativePrint = () => {
     if (onPrint) {
       onPrint();
     } else {
-      window.print();
+      void printCurrentView('Quotation');
     }
   };
 
@@ -569,12 +570,16 @@ export const QuotationPrintTemplate: React.FC<QuotationPrintTemplateProps> = ({
             <div className={styles.headerNote}>
               {headerNote}
             </div>
-            <div className={styles.storeAddress}>
-              {storeAddress}
-            </div>
-            <div className={styles.storePhone}>
-              <strong>Phone:</strong> {storePhone}
-            </div>
+            {storeAddress && (
+              <div className={styles.storeAddress}>
+                {storeAddress}
+              </div>
+            )}
+            {storePhone && (
+              <div className={styles.storePhone}>
+                <strong>Phone:</strong> {storePhone}
+              </div>
+            )}
           </div>
 
           <div className={styles.textRight}>

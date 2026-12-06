@@ -1,4 +1,5 @@
 import { KEYS, storage } from './storage';
+import { printDocument } from './printDocument';
 
 const esc = (v: unknown) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -82,10 +83,6 @@ export function printVendorStatement(opts: {
   </table>
   <script>window.onload = function () { window.focus(); window.print(); };</script>
 </body></html>`;
-  const w = window.open('', '_blank', 'width=900,height=800');
-  if (!w) return false;
-  w.document.open();
-  w.document.write(html);
-  w.document.close();
+  void printDocument(html, 'Supplier Statement');
   return true;
 }

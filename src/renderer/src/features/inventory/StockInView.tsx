@@ -56,6 +56,8 @@ import { CustomInput, CustomSelect } from '@/components/ui';
 import { useLicense } from '@/features/auth/LicenseModulesContext';
 import { detectCategoryProfile, getFilteredProfileOptions } from '@/lib/categoryProfiles';
 import { printGrn } from '@/lib/grnPrint';
+import { printDocument } from '@/lib/printDocument';
+import { KEYS, storage } from '@/lib/storage';
 import { CustomDateField } from '@/components/ui/CustomDateField';
 import { CustomDateTimeField } from '@/components/ui/CustomDateField';
 import { lowStockLimit } from '@/lib/stockStatus';
@@ -1042,6 +1044,7 @@ export function StockInView(): React.JSX.Element {
   const printVendorBalance = (currentPrintVendor ? vendorStorage.getBalance(currentPrintVendor) : 0) || printNetTotal;
   const printPrevBalance = Math.max(0, printVendorBalance - printNetTotal);
   const resolvedPrintDate = printingMovement ? getResolvedDate(printingMovement) : null;
+  const printStore: any = printingMovement ? storage.getItem<any>(KEYS.storeSettings, {}) || {} : {};
   const printDocNo = printingMovement && resolvedPrintDate
     ? `PINV-${resolvedPrintDate.toISOString().slice(0, 10).replace(/-/g, '')}-${printingMovement.id.slice(-6).toUpperCase()}`
     : '';
@@ -1058,6 +1061,14 @@ export function StockInView(): React.JSX.Element {
 
   const handlePrint = () => {
     if (!printingMovement) return;
+    const store = printStore;
+    const h = (v: unknown) =>
+      String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const storeName = store.storeName || 'My Store';
+    const vendorName = currentPrintVendor?.companyName || currentPrintVendor?.name || getResolvedVendorName(printingMovement);
+    const expiryStr = printingMovement.expiryDate
+      ? new Date(printingMovement.expiryDate).toLocaleDateString('en-PK', { month: 'short', year: 'numeric' })
+      : '';
 
     const htmlContent = `
       <!DOCTYPE html>
@@ -1269,16 +1280,21 @@ export function StockInView(): React.JSX.Element {
         <!-- Header -->
         <div class="inv-header">
           <div class="brand-wrap">
-            <div class="logo-badge">OP</div>
+            ${store.receiptLogo
+              ? `<img src="${store.receiptLogo}" alt="" style="max-height:52px;max-width:120px;object-fit:contain" />`
+              : `<div class="logo-badge">${h(storeName.trim().slice(0, 2).toUpperCase())}</div>`}
             <div>
-              <div class="brand-title">OmniPos</div>
-              <div class="brand-sub">Enterprise POS &amp; Inventory Receiving</div>
+              <div class="brand-title">${h(storeName)}</div>
+              ${store.address ? `<div class="brand-sub">${h(store.address)}</div>` : ''}
+              ${store.phone ? `<div class="brand-sub">Ph: ${h(store.phone)}</div>` : ''}
+              ${store.licenseNo ? `<div class="brand-sub">License No: ${h(store.licenseNo)}</div>` : ''}
             </div>
           </div>
           <div class="inv-meta">
             <h2>PURCHASE RECEIVING INVOICE</h2>
-            <p><strong>Invoice No:</strong> ${printDocNo}</p>
+            <p><strong>Doc No:</strong> ${printDocNo}</p>
             <p><strong>Date &amp; Time:</strong> ${printDate} ${printTime}</p>
+            ${printingMovement.referenceInvoice ? `<p><strong>Supplier Invoice No:</strong> ${h(printingMovement.referenceInvoice)}</p>` : ''}
           </div>
         </div>
 
@@ -1287,10 +1303,10 @@ export function StockInView(): React.JSX.Element {
           <!-- Vendor / Supplier Details -->
           <div class="party-card">
             <div class="party-role">Supplier / Vendor Details</div>
-            <div class="party-name">${currentPrintVendor?.name || getResolvedVendorName(printingMovement)}</div>
-            <div class="party-detail"><strong>Contact Rep:</strong> ${currentPrintVendor?.contactPerson || 'Authorized Agent'}</div>
-            <div class="party-detail"><strong>Phone / Mobile:</strong> ${currentPrintVendor?.phone || 'N/A'}</div>
-            <div class="party-detail"><strong>Address:</strong> ${currentPrintVendor?.address || 'Local Wholesale Supply'}</div>
+            <div class="party-name">${h(vendorName)}</div>
+            ${currentPrintVendor?.contactPerson ? `<div class="party-detail"><strong>Contact:</strong> ${h(currentPrintVendor.contactPerson)}</div>` : ''}
+            ${currentPrintVendor?.phone ? `<div class="party-detail"><strong>Phone:</strong> ${h(currentPrintVendor.phone)}</div>` : ''}
+            ${currentPrintVendor?.address ? `<div class="party-detail"><strong>Address:</strong> ${h(currentPrintVendor.address)}</div>` : ''}
             <div class="vendor-bal-badge">
               Vendor Payable Balance: Rs. ${printVendorBalance.toLocaleString()} PKR
             </div>
@@ -1298,11 +1314,10 @@ export function StockInView(): React.JSX.Element {
 
           <!-- Receiving Store / Warehouse Details -->
           <div class="party-card">
-            <div class="party-role">Delivered To / Receiving Facility</div>
-            <div class="party-name">OmniPos Central Branch &amp; Store</div>
-            <div class="party-detail"><strong>Facility:</strong> Main Inward Logistics Bay #1</div>
-            <div class="party-detail"><strong>Received By:</strong> Store Manager (Admin)</div>
-            <div class="party-detail"><strong>Account Type:</strong> Commercial Inventory (Trade Credit)</div>
+            <div class="party-role">Delivered To</div>
+            <div class="party-name">${h(storeName)}</div>
+            ${store.address ? `<div class="party-detail"><strong>Address:</strong> ${h(store.address)}</div>` : ''}
+            ${printingMovement.createdBy ? `<div class="party-detail"><strong>Received By:</strong> ${h(printingMovement.createdBy)}</div>` : ''}
             <div style="margin-top: 8px; font-size: 10.5px; color: #15803d; font-weight: 700;">
               &#10003; Goods Verified &amp; Added to System Stock
             </div>
@@ -1314,7 +1329,9 @@ export function StockInView(): React.JSX.Element {
           <thead>
             <tr>
               <th style="width: 35px; text-align: center;">#</th>
-              <th style="text-align: left;">Item Description / Food Product</th>
+              <th style="text-align: left;">Item Description</th>
+              <th style="width: 90px; text-align: left;">Batch</th>
+              <th style="width: 70px; text-align: left;">Expiry</th>
               <th style="width: 100px; text-align: right;">Unit Rate (PKR)</th>
               <th style="width: 80px; text-align: center;">Quantity</th>
               <th style="width: 80px; text-align: right;">Discount</th>
@@ -1325,11 +1342,13 @@ export function StockInView(): React.JSX.Element {
             <tr>
               <td style="text-align: center; color: #64748b;">1</td>
               <td>
-                <div style="font-weight: 700; color: #0f172a;">${printingMovement.productName}</div>
-                ${printingMovement.note ? `<div style="font-size: 10px; color: #64748b; margin-top: 2px;">Note: ${printingMovement.note}</div>` : ''}
+                <div style="font-weight: 700; color: #0f172a;">${h(printingMovement.productName)}</div>
+                ${printingMovement.note ? `<div style="font-size: 10px; color: #64748b; margin-top: 2px;">Note: ${h(printingMovement.note)}</div>` : ''}
               </td>
+              <td>${h(printingMovement.batchNumber || '—')}</td>
+              <td>${h(expiryStr || '—')}</td>
               <td style="text-align: right; font-weight: 600;">${formatPKR(printUnitCost)}</td>
-              <td style="text-align: center; font-weight: 800; color: #15803d;">+${printQty} units</td>
+              <td style="text-align: center; font-weight: 800;">${printQty}</td>
               <td style="text-align: right; color: #64748b;">${printDiscountPercent > 0 ? `${printDiscountPercent}%` : '—'}</td>
               <td style="text-align: right; font-weight: 800; color: #0f172a;">${formatPKR(printNetTotal)}</td>
             </tr>
@@ -1376,58 +1395,23 @@ export function StockInView(): React.JSX.Element {
           </div>
           <div class="sign-block">
             <div class="sign-line"></div>
-            <div class="sign-title">Received By (Store Incharge)</div>
+            <div class="sign-title">Received By</div>
           </div>
           <div class="sign-block">
             <div class="sign-line"></div>
-            <div class="sign-title">Authorized Store Seal</div>
+            <div class="sign-title">Authorized Signature / Stamp</div>
           </div>
         </div>
 
         <div class="disclaimer">
-          OmniPos Enterprise Cloud &amp; Local Node Sync · Computer-generated Purchase Receiving Invoice · Valid for Accounts Settlement
+          This is a computer-generated document.
         </div>
 
-        <script>
-          window.onload = function() {
-            setTimeout(function() {
-              window.focus();
-              window.print();
-            }, 300);
-          };
-        </script>
       </body>
       </html>
     `;
 
-    // Dedicated invisible iframe
-    let printFrame = document.getElementById('stock-in-print-frame') as HTMLIFrameElement;
-    if (!printFrame) {
-      printFrame = document.createElement('iframe');
-      printFrame.id = 'stock-in-print-frame';
-      printFrame.style.position = 'fixed';
-      printFrame.style.right = '0';
-      printFrame.style.bottom = '0';
-      printFrame.style.width = '0';
-      printFrame.style.height = '0';
-      printFrame.style.border = 'none';
-      printFrame.style.zIndex = '-9999';
-      document.body.appendChild(printFrame);
-    }
-
-    const frameDoc = printFrame.contentWindow?.document || printFrame.contentDocument;
-    if (frameDoc) {
-      frameDoc.open();
-      frameDoc.write(htmlContent);
-      frameDoc.close();
-    } else {
-      const printWindow = window.open('', '_blank', 'width=950,height=800');
-      if (printWindow) {
-        printWindow.document.open();
-        printWindow.document.write(htmlContent);
-        printWindow.document.close();
-      }
-    }
+    void printDocument(htmlContent, `Purchase Invoice ${printDocNo}`);
   };
 
   const handleDelete = async (id: string) => {
@@ -2694,14 +2678,15 @@ export function StockInView(): React.JSX.Element {
                 {/* Invoice Top Header */}
                 <div className={styles.invoiceTopRow}>
                   <div className={styles.invoiceBrandWrap}>
-                    <div className={styles.logoBox}>
-                      OP
-                    </div>
+                    {printStore.receiptLogo ? (
+                      <img src={printStore.receiptLogo} alt="" style={{ maxHeight: 48, maxWidth: 110, objectFit: 'contain' }} />
+                    ) : (
+                      <div className={styles.logoBox}>{(printStore.storeName || 'My Store').trim().slice(0, 2).toUpperCase()}</div>
+                    )}
                     <div>
-                      <div className={styles.brandName}>OmniPos</div>
-                      <div className={styles.brandSub}>
-                        Enterprise POS &amp; Inventory
-                      </div>
+                      <div className={styles.brandName}>{printStore.storeName || 'My Store'}</div>
+                      {printStore.address && <div className={styles.brandSub}>{printStore.address}</div>}
+                      {printStore.phone && <div className={styles.brandSub}>Ph: {printStore.phone}</div>}
                     </div>
                   </div>
 
@@ -2710,8 +2695,13 @@ export function StockInView(): React.JSX.Element {
                       RECEIVING INVOICE
                     </div>
                     <div className={styles.invMetaText}>
-                      <strong>Inv #:</strong> {printDocNo}
+                      <strong>Doc No:</strong> {printDocNo}
                     </div>
+                    {printingMovement.referenceInvoice && (
+                      <div className={styles.invMetaText}>
+                        <strong>Supplier Inv:</strong> {printingMovement.referenceInvoice}
+                      </div>
+                    )}
                     <div className={styles.invMetaText}>
                       <strong>Date:</strong> {printDate} {printTime}
                     </div>
@@ -2726,12 +2716,12 @@ export function StockInView(): React.JSX.Element {
                       Supplier / Vendor Details
                     </div>
                     <div className={styles.partyName}>
-                      {currentPrintVendor?.name || getResolvedVendorName(printingMovement)}
+                      {currentPrintVendor?.companyName || currentPrintVendor?.name || getResolvedVendorName(printingMovement)}
                     </div>
                     <div className={styles.partyDetail}>
-                      <div><strong>Rep:</strong> {currentPrintVendor?.contactPerson || 'Authorized Agent'}</div>
-                      <div><strong>Phone:</strong> {currentPrintVendor?.phone || 'N/A'}</div>
-                      <div><strong>Address:</strong> {currentPrintVendor?.address || 'Local Supply'}</div>
+                      {currentPrintVendor?.contactPerson && <div><strong>Contact:</strong> {currentPrintVendor.contactPerson}</div>}
+                      {currentPrintVendor?.phone && <div><strong>Phone:</strong> {currentPrintVendor.phone}</div>}
+                      {currentPrintVendor?.address && <div><strong>Address:</strong> {currentPrintVendor.address}</div>}
                     </div>
                     <div className={styles.vendorBalanceTag}>
                       Vendor Balance: Rs. {printVendorBalance.toLocaleString()} PKR
@@ -2741,15 +2731,14 @@ export function StockInView(): React.JSX.Element {
                   {/* Store / Destination Box */}
                   <div className={styles.partyCard}>
                     <div className={styles.storeTag}>
-                      Receiving Facility / Store
+                      Delivered To
                     </div>
                     <div className={styles.partyName}>
-                      OmniPos Central Branch &amp; Store
+                      {printStore.storeName || 'My Store'}
                     </div>
                     <div className={styles.partyDetail}>
-                      <div><strong>Warehouse:</strong> Inward Logistics Bay #1</div>
-                      <div><strong>Received By:</strong> Store Manager (Admin)</div>
-                      <div><strong>Account:</strong> Inventory Trade Payable</div>
+                      {printStore.address && <div><strong>Address:</strong> {printStore.address}</div>}
+                      {printingMovement.createdBy && <div><strong>Received By:</strong> {printingMovement.createdBy}</div>}
                     </div>
                     <div className={styles.verifiedTag} style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                       <Checkmark20Regular style={{ width: 14, height: 14 }} />

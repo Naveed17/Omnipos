@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { printCurrentView } from '@/lib/printDocument';
 import { useNavigate } from 'react-router-dom';
 import {
   makeStyles,
@@ -904,7 +905,7 @@ export function VendorsView(): React.JSX.Element {
               <Button
                 appearance="primary"
                 icon={<Print20Regular />}
-                onClick={() => window.print()}
+                onClick={() => void printCurrentView('Supplier Statement')}
                 className={styles.printModalConfirmBtn}
               >
                 Print Statement
