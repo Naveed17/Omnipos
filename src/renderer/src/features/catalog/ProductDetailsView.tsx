@@ -25,6 +25,16 @@ import {
   ShoppingBag20Regular,
   Calendar20Regular,
   Receipt20Regular,
+  Pill16Regular,
+  Drop16Regular,
+  Beaker16Regular,
+  Food16Regular,
+  DrinkCoffee16Regular,
+  Tag16Regular,
+  BuildingShop16Regular,
+  Warning16Regular,
+  ErrorCircle16Regular,
+  CheckmarkCircle16Regular,
 } from '@fluentui/react-icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { posApi } from '@/lib/api';
@@ -39,6 +49,17 @@ import { useAuth } from '@/features/auth/AuthContext';
 import { belowCostWarning } from '@/lib/pricing';
 import { useProductDetailsStyles } from './productDetails.styles';
 import { getStockStatus } from '@/lib/stockStatus';
+
+/** An icon for the category badge, picked from the category name. */
+function categoryIcon(category?: string): React.ReactElement {
+  const c = (category || '').toLowerCase();
+  if (/tablet|capsule|pill|medicine|pharma/.test(c)) return <Pill16Regular />;
+  if (/syrup|suspension|drop|liquid|injection/.test(c)) return <Drop16Regular />;
+  if (/cream|ointment|gel|lotion|cosmetic|skin/.test(c)) return <Beaker16Regular />;
+  if (/drink|beverage|juice|tea|coffee|water/.test(c)) return <DrinkCoffee16Regular />;
+  if (/food|snack|burger|pizza|meal|bakery|sweet|grocer/.test(c)) return <Food16Regular />;
+  return <Tag16Regular />;
+}
 
 export function ProductDetailsView(): React.JSX.Element {
   const styles = useProductDetailsStyles();
@@ -332,7 +353,11 @@ export function ProductDetailsView(): React.JSX.Element {
           <Button
             appearance="secondary"
             icon={<Box20Regular />}
-            onClick={() => navigate('/inventory/stock-in')}
+            onClick={() =>
+              navigate('/inventory/stock-in', {
+                state: { productId: product.id, productName: product.name, costPrice: product.costPrice || undefined },
+              })
+            }
           >
             Restock
           </Button>
@@ -369,15 +394,16 @@ export function ProductDetailsView(): React.JSX.Element {
         <div className={styles.heroInfo}>
           <div className={styles.titleHeader}>
             <div className={styles.badgeRow}>
-              <Badge appearance="filled" color="brand">
+              <Badge appearance="filled" color="brand" icon={product.module === 'fastfood' ? <Food16Regular /> : <BuildingShop16Regular />}>
                 {product.module === 'fastfood' ? 'Fast Food Restaurant' : 'Retail Mini Mart'}
               </Badge>
-              <Badge appearance="tint" color="informative">
+              <Badge appearance="tint" color="informative" icon={categoryIcon(product.category)}>
                 {product.category || 'General'}
               </Badge>
               <Badge
                 appearance="filled"
                 color={isOutOfStock ? 'danger' : isLowStock ? 'warning' : 'success'}
+                icon={isOutOfStock ? <ErrorCircle16Regular /> : isLowStock ? <Warning16Regular /> : <CheckmarkCircle16Regular />}
               >
                 {isOutOfStock ? 'Out of Stock' : isLowStock ? 'Low Stock Warning' : 'In Stock'}
               </Badge>
@@ -386,7 +412,8 @@ export function ProductDetailsView(): React.JSX.Element {
             <h1 className={styles.productTitle}>{product.name}</h1>
             {product.genericName && (
               <p style={{ margin: '4px 0 0 0', fontSize: '13px', fontWeight: 600, color: tokens.colorPaletteBlueForeground2 }}>
-                💊 Generic / Salt: {product.genericName}
+                <Pill16Regular style={{ verticalAlign: '-3px', marginRight: '5px' }} />
+                Generic / Salt: {product.genericName}
               </p>
             )}
             {product.description && (
