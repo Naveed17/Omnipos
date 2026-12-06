@@ -24,7 +24,7 @@ const Key = ({ children, F }: { children: React.ReactNode; F: PosCounterState['F
 export function SearchModeHint({ pos }: { pos: PosCounterState }) {
   const { F, searchQtyProduct, searchResults, searchTerm } = pos;
   const step = searchQtyProduct
-    ? [['Enter', 'add to order'], ['Esc', 'back to results']]
+    ? [['↑ ↓', 'qty ±1'], ['Enter', 'add to order'], ['Esc', 'back to results']]
     : [[pos.viewMode === 'tiles' ? '↑ ↓ ← →' : '↑ ↓', 'choose'], ['Enter', 'quantity / options'], ['Esc', 'leave search']];
   return (
     <div
@@ -66,7 +66,7 @@ export function SearchModeHint({ pos }: { pos: PosCounterState }) {
  */
 export function SearchHighlight({ pos, rootRef }: { pos: PosCounterState; rootRef: React.RefObject<HTMLDivElement | null> }) {
   const { F, isDark, isSearchMode, searchActiveId, searchQtyProduct } = pos;
-  const [anchor, setAnchor] = React.useState<{ top: number; left: number; width: number } | null>(null);
+  const [anchor, setAnchor] = React.useState<{ top: number; right: number; width: number; height: number } | null>(null);
 
   const findCard = React.useCallback(
     (id: string) => rootRef.current?.querySelector<HTMLElement>(`[data-search-id="${CSS.escape(id)}"]`) ?? null,
@@ -91,8 +91,16 @@ export function SearchHighlight({ pos, rootRef }: { pos: PosCounterState; rootRe
       if (!card || !root) return setAnchor(null);
       const c = card.getBoundingClientRect();
       const r = root.getBoundingClientRect();
-      // Bottom-right corner of the card (over its "+" button), clear of the name and price.
-      setAnchor({ top: c.bottom - r.top, left: c.right - r.left, width: c.width });
+      // Over the card's own add button, clear of the name and price: a list row covers its
+      // Add / Select Unit button exactly; a tile gets the bottom-right corner (its "+").
+      const isRow = c.width > c.height * 3;
+      const buttons = isRow ? card.querySelectorAll<HTMLElement>('button') : null;
+      const btn = buttons && buttons.length ? buttons[buttons.length - 1].getBoundingClientRect() : null;
+      if (btn && btn.width > 0) {
+        setAnchor({ top: btn.top - r.top, right: btn.right - r.left, width: btn.width, height: btn.height });
+      } else {
+        setAnchor({ top: c.bottom - r.top - 44, right: c.right - r.left - 12, width: 0, height: 32 });
+      }
     };
     place();
     const root = rootRef.current;
@@ -114,17 +122,20 @@ export function SearchHighlight({ pos, rootRef }: { pos: PosCounterState; rootRe
         <div
           style={{
             position: 'absolute',
-            top: Math.max(0, anchor.top - 52),
-            left: anchor.left - 8,
+            top: Math.max(0, anchor.top),
+            left: anchor.right,
+            minWidth: anchor.width, // covers the add / unit button it sits on
+            justifyContent: 'space-between',
             transform: 'translateX(-100%)',
             zIndex: 20,
             display: 'flex',
             alignItems: 'center',
-            padding: '6px 8px 6px 12px',
-            borderRadius: '8px',
+            height: Math.max(32, anchor.height),
+            padding: '0 3px 0 8px',
+            borderRadius: '6px',
             backgroundColor: F.bgCard,
-            border: `1px solid ${F.accentRed}`,
-            boxShadow: isDark ? '0 8px 24px rgba(0,0,0,0.5)' : '0 8px 24px rgba(15,23,42,0.18)',
+            border: `1px solid ${F.border}`,
+            boxShadow: isDark ? '0 4px 12px rgba(0,0,0,0.45)' : '0 4px 12px rgba(15,23,42,0.12)',
             boxSizing: 'border-box',
           }}
         >
@@ -138,6 +149,7 @@ export function SearchHighlight({ pos, rootRef }: { pos: PosCounterState; rootRe
 /** Inline quantity box: starts at 1 and selected, so typing replaces it; Enter adds, Esc goes back. */
 export function QtyInput({ pos, product }: { pos: PosCounterState; product: Product }) {
   const { F, isDark, addSearchResult, setSearchQtyProduct, searchInputRef } = pos;
+  const step = (delta: number) => setValue((v) => String(Math.max(1, (Number(v) || 0) + delta)));
   const [value, setValue] = React.useState('1');
   const back = () => {
     setSearchQtyProduct(null);
@@ -146,19 +158,21 @@ export function QtyInput({ pos, product }: { pos: PosCounterState; product: Prod
   return (
     <label
       onClick={(e) => e.stopPropagation()}
-      style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexShrink: 0, fontSize: '12px', fontWeight: 600, color: F.textSecondary }}
+      style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0, fontSize: '11px', fontWeight: 600, color: F.textSecondary }}
     >
       Qty
       <input
         autoFocus
-        type="number"
-        min={1}
-        step="any"
+        type="text"
         inputMode="decimal"
         value={value}
         aria-label={`Quantity of ${product.name}`}
         onFocus={(e) => e.currentTarget.select()}
-        onChange={(e) => setValue(e.target.value)}
+        // Digits and one decimal point only (weights like 0.5); no number spinner.
+        onChange={(e) => {
+          const v = e.target.value.replace(/[^0-9.]/g, '');
+          if ((v.match(/./g) || []).length <= 1) setValue(v);
+        }}
         onBlur={(e) => {
           // Clicking elsewhere in the list drops the quantity step (keyboard focus never leaves on its own).
           if (!e.relatedTarget) return;
@@ -169,6 +183,9 @@ export function QtyInput({ pos, product }: { pos: PosCounterState; product: Prod
             e.preventDefault();
             e.stopPropagation();
             addSearchResult(product, Number(value));
+          } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+            e.preventDefault();
+            step(e.key === 'ArrowUp' ? 1 : -1);
           } else if (e.key === 'Escape') {
             e.preventDefault();
             e.stopPropagation();
@@ -176,21 +193,21 @@ export function QtyInput({ pos, product }: { pos: PosCounterState; product: Prod
           }
         }}
         style={{
-          width: '72px',
-          height: '32px',
-          padding: '0 8px',
+          width: '40px',
+          height: '24px',
+          padding: '0 6px',
           boxSizing: 'border-box',
           borderRadius: '4px',
-          border: `1px solid ${F.border}`,
+          border: 'none',
           borderBottom: `2px solid ${F.accentRed}`,
-          outline: `2px solid ${isDark ? 'rgba(255,77,100,0.45)' : 'rgba(229,25,55,0.35)'}`,
-          outlineOffset: '1px',
-          backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : '#FFFFFF',
+          outline: 'none',
+          backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : '#F5F5F5',
           color: F.textPrimary,
           fontFamily: F.font,
-          fontSize: '15px',
+          fontSize: '14px',
           fontWeight: 700,
           textAlign: 'center',
+          fontVariantNumeric: 'tabular-nums',
         }}
       />
     </label>
