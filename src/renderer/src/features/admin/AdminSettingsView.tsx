@@ -25,6 +25,7 @@ import {
   Avatar,
   ProgressBar,
   Spinner,
+  Textarea,
 } from '@fluentui/react-components';
 import { useAppToast, useConfirmDialog } from '../../context/AppNotificationContext';
 import { useUpdate } from '../../context/UpdateContext';
@@ -66,7 +67,7 @@ import { storage, KEYS } from '@/lib/storage';
 import { CustomInput, CustomSelect } from '@/components/ui';
 import { generateQrDataUrl } from '@/lib/qrCode';
 import { getEffectiveGoogleQrUrl, buildGoogleUrls } from '@/lib/googleMapsUrl';
-import { printTestReceipt, printSampleReceipt, printTestEdgesPage } from '@/lib/receiptPrinter';
+import { printTestReceipt, printSampleReceipt, printTestEdgesPage, generateSampleReceiptHtml } from '@/lib/receiptPrinter';
 import {
   userStorage,
   AppUser,
@@ -107,6 +108,12 @@ export interface StoreSettings {
   receiptPrinterName?: string;
   kotPrinterName?: string;
   silentPrint?: boolean;
+  /** Customer receipt layout: 'classic' (item lines) or 'invoice' (Sr / Product / Qty / Price / Disc / Amt table) */
+  receiptDesign?: 'classic' | 'invoice';
+  /** Drug sale / trade license number printed under the phone (invoice design) */
+  licenseNo?: string;
+  /** Counter / POS code printed as "Pos: …" (invoice design); empty = the cashier's name */
+  posCounterName?: string;
 }
 
 const defaultSettings: StoreSettings = {
@@ -142,6 +149,9 @@ const defaultSettings: StoreSettings = {
   receiptPrinterName: '',
   kotPrinterName: '',
   silentPrint: true,
+  receiptDesign: 'classic',
+  licenseNo: '',
+  posCounterName: '',
 };
 
 const ROLE_OPTIONS = [
@@ -917,11 +927,35 @@ export function AdminSettingsView(): React.JSX.Element {
               />
 
               <CustomInput
-                label="Receipt Footer Note"
-                value={settings.footerNote}
-                onChange={(e) => setSettings({ ...settings, footerNote: e.target.value })}
-                placeholder="Thank you for your visit!"
+                label="License No (optional)"
+                value={settings.licenseNo || ''}
+                onChange={(e) => setSettings({ ...settings, licenseNo: e.target.value })}
+                placeholder="e.g. 05-352-0105-125113P"
               />
+
+              <CustomInput
+                label="POS / counter code (optional)"
+                value={settings.posCounterName || ''}
+                onChange={(e) => setSettings({ ...settings, posCounterName: e.target.value })}
+                placeholder="e.g. SRV"
+              />
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '12px' }}>
+                <Label htmlFor="receipt-footer-note" style={{ fontSize: '13px', fontWeight: 600 }}>
+                  Receipt Footer Note
+                </Label>
+                <Textarea
+                  id="receipt-footer-note"
+                  value={settings.footerNote}
+                  onChange={(_, d) => setSettings({ ...settings, footerNote: d.value })}
+                  placeholder={'Thank you for your visit!\nItems are returnable within 3 days with receipt.'}
+                  resize="vertical"
+                  rows={3}
+                />
+                <Caption1 style={{ color: 'rgba(128, 128, 128, 0.85)' }}>
+                  One line per row: each line prints on its own line at the bottom of the receipt.
+                </Caption1>
               </div>
 
               <Divider style={{ margin: '14px 0 10px 0' }} />
@@ -1416,6 +1450,24 @@ export function AdminSettingsView(): React.JSX.Element {
                 </div>
               </div>
 
+              {/* Receipt design: classic item lines, or the pharmacy-style invoice table */}
+              <div style={{ marginBottom: '16px' }}>
+                <CustomSelect
+                  label="Receipt design"
+                  value={settings.receiptDesign || 'classic'}
+                  onChange={(val) => setSettings({ ...settings, receiptDesign: val as 'classic' | 'invoice' })}
+                  options={[
+                    { value: 'classic', label: 'Classic (item lines)' },
+                    { value: 'invoice', label: 'Invoice (Sr / Product / Qty / Price / Disc / Amt table)' },
+                  ]}
+                />
+                {settings.receiptDesign === 'invoice' && settings.receiptLanguage === 'urdu' && (
+                  <div style={{ fontSize: '11.5px', color: 'rgba(128, 128, 128, 0.85)', marginTop: '4px' }}>
+                    Urdu receipts keep the classic layout. Choose English or Bilingual to print the invoice.
+                  </div>
+                )}
+              </div>
+
               {/* Row 1: Paper roll & Print width (this computer) */}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginBottom: '16px' }}>
                 <div>
@@ -1630,8 +1682,26 @@ export function AdminSettingsView(): React.JSX.Element {
               <div style={{ fontSize: '13px', fontWeight: 600, color: 'rgba(128, 128, 128, 0.9)' }}>
                 Preview ({settings.paperWidth === '58mm' ? '58 mm roll' : '80 mm roll'})
               </div>
+              {settings.receiptDesign === 'invoice' && settings.receiptLanguage !== 'urdu' && (
+                <iframe
+                  title="Invoice receipt preview"
+                  srcDoc={generateSampleReceiptHtml(settings, googleQrPreview)}
+                  tabIndex={-1}
+                  style={{
+                    width: settings.paperWidth === '58mm' ? '230px' : '310px',
+                    height: '640px',
+                    border: '1px solid #E2E8F0',
+                    borderRadius: '8px',
+                    boxShadow: '0 4px 12px rgba(0, 0, 0, 0.08)',
+                    background: '#FFFFFF',
+                    padding: '14px 10px',
+                    boxSizing: 'content-box',
+                  }}
+                />
+              )}
               <div
                 style={{
+                  display: settings.receiptDesign === 'invoice' && settings.receiptLanguage !== 'urdu' ? 'none' : undefined,
                   backgroundColor: '#FFFFFF',
                   color: '#000000',
                   borderRadius: '8px',

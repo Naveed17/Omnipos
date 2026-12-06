@@ -8,7 +8,7 @@ import {
 } from '@fluentui/react-icons';
 import { DIALOG_SHADOW, DIALOG_SMOKE, useEscapeToClose } from '@/features/pos/posDialog';
 import { generateBarcodeDataUrl } from '@/lib/barcodeGenerator';
-import { printCustomerReceipt } from '@/lib/receiptPrinter';
+import { printCustomerReceipt, generateCustomerReceiptHtml } from '@/lib/receiptPrinter';
 
 export function ReceiptPreviewDialog({ pos }: { pos: PosCounterState }) {
   const {
@@ -165,6 +165,48 @@ export function ReceiptPreviewDialog({ pos }: { pos: PosCounterState }) {
               const isBilingual = modalReceiptLang === 'bilingual';
               const isRtl = isUrdu;
               const currencySymbol = isUrdu ? 'روپے' : (storeSettings.currency || 'PKR');
+
+              // "Invoice" design (Settings → Printer and billing): show the exact HTML that prints
+              if (storeSettings.receiptDesign === 'invoice' && !isUrdu) {
+                return (
+                  <div
+                    style={{
+                      padding: '14px 18px',
+                      backgroundColor: isDark ? '#141414' : '#F1F5F9',
+                      overflowY: 'auto',
+                      flex: 1,
+                      minHeight: 0,
+                      display: 'flex',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <iframe
+                      title="Invoice receipt preview"
+                      tabIndex={-1}
+                      srcDoc={generateCustomerReceiptHtml(lastOrder, {
+                        storeSettings,
+                        language: modalReceiptLang,
+                        paymentMode,
+                        tenderedAmount: typeof tenderedAmount === 'number' ? tenderedAmount : undefined,
+                      })}
+                      onLoad={(e) => {
+                        const doc = e.currentTarget.contentDocument;
+                        if (doc) e.currentTarget.style.height = `${doc.documentElement.scrollHeight}px`;
+                      }}
+                      style={{
+                        width: storeSettings.paperWidth === '58mm' ? '230px' : '310px',
+                        height: '520px',
+                        border: 'none',
+                        borderRadius: '6px',
+                        background: '#FFFFFF',
+                        padding: '12px 10px',
+                        boxSizing: 'content-box',
+                        flexShrink: 0,
+                      }}
+                    />
+                  </div>
+                );
+              }
 
               const defaultStoreName = module === 'fastfood' ? 'OMNIPOS COUNTER' : 'OMNIPOS SUPERMARKET';
               const previewStoreName = isUrdu

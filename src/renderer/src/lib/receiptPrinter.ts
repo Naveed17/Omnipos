@@ -5,6 +5,7 @@ import { generateQrDataUrl } from './qrCode';
 import { getEffectiveGoogleQrUrl } from './googleMapsUrl';
 import { generateBarcodeDataUrl } from './barcodeGenerator';
 import { storage, KEYS } from './storage';
+import { generateInvoiceReceiptHtml, sampleInvoiceOrder } from './invoiceReceipt';
 
 export interface ReceiptPrintOptions {
   tableOrToken?: string;
@@ -23,6 +24,10 @@ export interface ReceiptPrintOptions {
  */
 export function generateCustomerReceiptHtml(order: Order, options?: ReceiptPrintOptions): string {
   const lang = options?.language || options?.storeSettings?.receiptLanguage || 'english';
+  // "Invoice" design (Settings → Printer and billing); the full Urdu receipt keeps the classic layout
+  if (options?.storeSettings?.receiptDesign === 'invoice' && lang !== 'urdu') {
+    return generateInvoiceReceiptHtml(order, options);
+  }
   const isUrdu = lang === 'urdu';
   const isBilingual = lang === 'bilingual';
   const isRtl = isUrdu;
@@ -334,7 +339,7 @@ export function generateCustomerReceiptHtml(order: Order, options?: ReceiptPrint
   <div class="dash-line"></div>
 
   <!-- Footer Note -->
-  <div class="footer-text">${footerNote}</div>
+  <div class="footer-text">${String(footerNote).replace(/\r?\n/g, '<br />')}</div>
 
   <!-- Google Review / Maps QR Code (if configured) -->
   ${
@@ -428,6 +433,9 @@ export function generateSampleReceiptHtml(
   settings?: Partial<StoreSettings>,
   sampleQrDataUrl?: string,
 ): string {
+  if (settings?.receiptDesign === 'invoice' && settings?.receiptLanguage !== 'urdu') {
+    return generateInvoiceReceiptHtml(sampleInvoiceOrder(), { storeSettings: settings, googleQrDataUrl: sampleQrDataUrl });
+  }
   const is58mm = settings?.paperWidth === '58mm';
   const configuredWidth = settings?.printerPrintWidth;
   const targetWidth =
