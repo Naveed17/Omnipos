@@ -535,6 +535,26 @@ export function StockInView(): React.JSX.Element {
     }
   }, [location.state]);
 
+  // A product opened from elsewhere (Restock, stock alerts): also pick its main and sub category,
+  // once the product list has loaded
+  const prefillCategoryDone = React.useRef<string | null>(null);
+  useEffect(() => {
+    const s = location.state as any;
+    if (!s?.productId || prefillCategoryDone.current === location.key) return;
+    const prod = allProducts.find((p) => p.id === s.productId);
+    if (!prod) return;
+    prefillCategoryDone.current = location.key;
+    if (!prod.category) return;
+    const cat = moduleCategories.find((c) => c.name.toLowerCase() === prod.category!.toLowerCase());
+    if (activeModule === 'fastfood') {
+      setSelectedMainCategory(detectFoodGroup(prod.category));
+    } else {
+      const prof = detectCategoryProfile(prod.category, cat?.profile);
+      if (prof && prof !== 'food') setSelectedMainCategory(prof);
+    }
+    setSelectedCategory(cat?.name || prod.category);
+  }, [location.state, location.key, allProducts, moduleCategories, activeModule]);
+
   // Right Drawer Edit Form
   const editForm = useForm<EditFormData>({
     resolver: zodResolver(editSchema) as any,
