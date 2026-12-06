@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { printCurrentView } from '@/lib/printDocument';
+import { printElement } from '@/lib/printDocument';
 import { makeStyles, mergeClasses } from '@fluentui/react-components';
 import { Order } from '@shared/types';
 import { StoreSettings } from '@/features/admin/AdminSettingsView';
@@ -502,7 +502,7 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
     if (onPrint) {
       onPrint();
     } else {
-      void printCurrentView(`Invoice ${order.id.slice(-6).toUpperCase()}`);
+      void printElement('a4-invoice-print-area', `Invoice ${order.id.slice(-6).toUpperCase()}`);
     }
   };
 

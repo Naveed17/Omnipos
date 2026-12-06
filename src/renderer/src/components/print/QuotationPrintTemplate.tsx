@@ -1,5 +1,5 @@
 import React from 'react';
-import { printCurrentView } from '@/lib/printDocument';
+import { printElement } from '@/lib/printDocument';
 import { makeStyles, mergeClasses } from '@fluentui/react-components';
 import { Quotation } from '@shared/types';
 import { StoreSettings } from '@/features/admin/AdminSettingsView';
@@ -499,7 +499,7 @@ export const QuotationPrintTemplate: React.FC<QuotationPrintTemplateProps> = ({
     if (onPrint) {
       onPrint();
     } else {
-      void printCurrentView('Quotation');
+      void printElement('quotation-print-area', 'Quotation');
     }
   };
 

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { printCurrentView } from '@/lib/printDocument';
+import { printElement } from '@/lib/printDocument';
+import { KEYS, storage } from '@/lib/storage';
 import { useNavigate } from 'react-router-dom';
 import {
   makeStyles,
@@ -820,7 +821,9 @@ export function VendorsView(): React.JSX.Element {
                   className={styles.slipContainer}
                 >
                   <div className={styles.slipHeader}>
-                    <div className={styles.slipStoreTitle}>OMNIPOS STORE</div>
+                    <div className={styles.slipStoreTitle}>
+                      {String(storage.getItem<any>(KEYS.storeSettings, {})?.storeName || 'My Store').toUpperCase()}
+                    </div>
                     <div>VENDOR / SUPPLIER STATEMENT</div>
                     <div className={styles.slipDateText}>
                       Date: {new Date().toLocaleDateString()} {new Date().toLocaleTimeString()}
@@ -905,7 +908,7 @@ export function VendorsView(): React.JSX.Element {
               <Button
                 appearance="primary"
                 icon={<Print20Regular />}
-                onClick={() => void printCurrentView('Supplier Statement')}
+                onClick={() => void printElement('printable-vendor-slip', 'Supplier Statement')}
                 className={styles.printModalConfirmBtn}
               >
                 Print Statement

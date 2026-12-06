@@ -38,6 +38,40 @@ export async function printDocument(html: string, title = 'Document', opts?: { l
   return true;
 }
 
+/**
+ * Print one element of the screen (e.g. the statement inside a dialog) through the same preview:
+ * it is copied with the page's styles and theme into its own document, so the rest of the app is
+ * not on the paper. Falls back to printing the whole view if the element is not there.
+ */
+export async function printElement(elementId: string, title = 'Document', opts?: { landscape?: boolean }): Promise<boolean> {
+  const el = document.getElementById(elementId);
+  if (!el) return printCurrentView(title, opts);
+  // The theme's styles are added as rules (not as text in the <style> tags), so the rules are read
+  const styles = Array.from(document.styleSheets)
+    .map((sheet) => {
+      try {
+        return `<style>${Array.from(sheet.cssRules)
+          .map((r) => r.cssText)
+          .join('\n')}</style>`;
+      } catch {
+        return '';
+      }
+    })
+    .join('\n');
+  const provider = (el.closest('.fui-FluentProvider') as HTMLElement | null)?.className || '';
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8" /><title>${title.replace(/</g, '&lt;')}</title>
+${styles}
+<style>
+  @page { size: A4; margin: 12mm; }
+  html, body { background: #fff !important; margin: 0; height: auto !important; overflow: visible !important; }
+  .print-root { color: #1A1A1A; background: #fff; }
+  .print-root .no-print { display: none !important; }
+  .print-root #${elementId} { box-sizing: border-box !important; box-shadow: none !important; max-width: 100% !important; width: 100% !important; max-height: none !important; overflow: visible !important; margin: 0 !important; }
+</style></head>
+<body><div class="${provider} print-root">${el.outerHTML}</div></body></html>`;
+  return printDocument(html, title, opts);
+}
+
 /** Print the current screen (its print CSS) through the same preview, e.g. the A4 sale invoice. */
 export async function printCurrentView(title = 'Document', opts?: { landscape?: boolean }): Promise<boolean> {
   const api = typeof window !== 'undefined' ? (window as any).posApi : undefined;

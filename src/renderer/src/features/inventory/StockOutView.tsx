@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { printCurrentView } from '@/lib/printDocument';
+import { printElement } from '@/lib/printDocument';
 import {
   makeStyles,
   tokens,
@@ -482,7 +482,7 @@ export function StockOutView(): React.JSX.Element {
   };
 
   const handlePrint = () => {
-    void printCurrentView('Stock Out');
+    void printElement('printableVoucher', 'Stock Out Voucher');
   };
 
   const handleDelete = async (id: string) => {
