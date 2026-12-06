@@ -940,23 +940,9 @@ export function AdminSettingsView(): React.JSX.Element {
                 placeholder="e.g. SRV"
               />
               </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '12px' }}>
-                <Label htmlFor="receipt-footer-note" style={{ fontSize: '13px', fontWeight: 600 }}>
-                  Receipt Footer Note
-                </Label>
-                <Textarea
-                  id="receipt-footer-note"
-                  value={settings.footerNote}
-                  onChange={(_, d) => setSettings({ ...settings, footerNote: d.value })}
-                  placeholder={'Thank you for your visit!\nItems are returnable within 3 days with receipt.'}
-                  resize="vertical"
-                  rows={3}
-                />
-                <Caption1 style={{ color: 'rgba(128, 128, 128, 0.85)' }}>
-                  One line per row: each line prints on its own line at the bottom of the receipt.
-                </Caption1>
-              </div>
+              <Caption1 style={{ display: 'block', marginTop: '10px', color: 'rgba(128, 128, 128, 0.85)' }}>
+                The footer lines at the bottom of the receipt are in Printer and billing.
+              </Caption1>
 
               <Divider style={{ margin: '14px 0 10px 0' }} />
 
@@ -1466,6 +1452,42 @@ export function AdminSettingsView(): React.JSX.Element {
                     Urdu receipts keep the classic layout. Choose English or Bilingual to print the invoice.
                   </div>
                 )}
+              </div>
+
+              {/* Footer lines: one per row, printed at the bottom of the receipt */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginBottom: '16px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                  <Label htmlFor="receipt-footer-note" style={{ fontSize: '13px', fontWeight: 600 }}>
+                    Receipt footer lines
+                  </Label>
+                  <Button
+                    size="small"
+                    appearance="subtle"
+                    onClick={() =>
+                      setSettings({
+                        ...settings,
+                        footerNote: [
+                          'Fridge items are not returnable.',
+                          'Medicine & Non-Medicines Items are returnable within 3 days with receipt.',
+                          'Thanks for your visit.',
+                        ].join('\n'),
+                      })
+                    }
+                  >
+                    Use pharmacy lines
+                  </Button>
+                </div>
+                <Textarea
+                  id="receipt-footer-note"
+                  value={settings.footerNote}
+                  onChange={(_, d) => setSettings({ ...settings, footerNote: d.value })}
+                  placeholder={'Fridge items are not returnable.\nThanks for your visit.'}
+                  resize="vertical"
+                  rows={4}
+                />
+                <Caption1 style={{ color: 'rgba(128, 128, 128, 0.85)' }}>
+                  Write each line on its own row; it prints the same way at the bottom of the receipt. Save changes to keep it.
+                </Caption1>
               </div>
 
               {/* Row 1: Paper roll & Print width (this computer) */}
