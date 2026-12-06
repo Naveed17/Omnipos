@@ -426,11 +426,9 @@ export const useAdminSettingsStyles = makeStyles({
     justifyContent: 'space-between',
     alignItems: 'center',
     padding: '12px 16px',
-    // Pinned to the bottom: pushed down when the page is short, stays in view while scrolling
+    // At the end of the page (pushed down when the page is short); it scrolls with the page and
+    // no longer covers the settings above it
     marginTop: 'auto',
-    position: 'sticky',
-    bottom: '16px',
-    zIndex: 20,
     flexShrink: 0,
     boxShadow: tokens.shadow8,
     borderRadius: tokens.borderRadiusLarge,
