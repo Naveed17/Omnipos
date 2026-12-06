@@ -977,6 +977,8 @@ export function FluentSidebar(): React.JSX.Element {
 
   return (
     <nav
+      data-app-sidebar
+      data-search-dim
       className={mergeClasses(
         styles.nav,
         isCollapsed ? styles.navCollapsed : styles.navExpanded,

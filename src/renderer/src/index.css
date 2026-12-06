@@ -8,6 +8,20 @@
   --win11-normal: 250ms;
 }
 
+/* POS search mode (F6): the app sidebar and the order pane blur and stop taking input */
+[data-search-dim] {
+  transition: filter var(--win11-normal) var(--win11-ease), opacity var(--win11-normal) var(--win11-ease);
+}
+body[data-pos-search-mode] [data-search-dim] {
+  filter: blur(3px) saturate(0.6);
+  opacity: 0.45;
+  pointer-events: none;
+  user-select: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-search-dim] { transition: none; }
+}
+
 html, body {
   margin: 0;
   padding: 0;
@@ -161,7 +175,7 @@ dialog::backdrop,
 /* Uses the Fluent theme variables, so it follows light/dark automatically. */
 .fui-Dropdown__listbox,
 .fui-Combobox__listbox,
-[role="listbox"] {
+[role="listbox"]:not([data-own-style]) {
   background-color: var(--colorNeutralBackground1) !important;
   border: 1px solid var(--colorNeutralStroke2) !important;
   border-radius: 8px !important;
@@ -172,11 +186,11 @@ dialog::backdrop,
 
 [data-theme="dark"] .fui-Dropdown__listbox,
 [data-theme="dark"] .fui-Combobox__listbox,
-[data-theme="dark"] [role="listbox"] {
+[data-theme="dark"] [role="listbox"]:not([data-own-style]) {
   box-shadow: 0 8px 16px rgba(0, 0, 0, 0.26) !important;
 }
 
-[role="option"],
+[role="option"]:not([data-own-style]),
 .fui-Option {
   position: relative;
   border-radius: 4px !important;
@@ -190,21 +204,21 @@ dialog::backdrop,
   align-items: center !important;
 }
 
-[role="option"]:hover,
+[role="option"]:not([data-own-style]):hover,
 .fui-Option:hover,
-[role="option"].fui-Option--focus,
+[role="option"]:not([data-own-style]).fui-Option--focus,
 .fui-Option--focus {
   background-color: var(--colorNeutralBackground1Hover) !important;
 }
 
 /* Selected item: subtle fill + short accent pill on the left (Windows 11 list style) */
-[role="option"][aria-selected="true"],
+[role="option"]:not([data-own-style])[aria-selected="true"],
 .fui-Option[aria-selected="true"] {
   background-color: var(--colorNeutralBackground1Selected) !important;
   font-weight: 600 !important;
 }
 
-[role="option"][aria-selected="true"]::before,
+[role="option"]:not([data-own-style])[aria-selected="true"]::before,
 .fui-Option[aria-selected="true"]::before {
   content: "";
   position: absolute;

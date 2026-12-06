@@ -6,6 +6,7 @@ import { ScanFeedback } from '@/features/pos/catalog/ScanFeedback';
 import { MealBuilderCard } from '@/features/pos/catalog/MealBuilderCard';
 import { ProductCatalog } from '@/features/pos/catalog/ProductCatalog';
 import { TileBoard } from '@/features/pos/catalog/TileBoard';
+import { SearchModeHint, SearchResults } from '@/features/pos/catalog/SearchResults';
 
 const FEATURED_KEY = 'omnipos_pos_show_featured';
 
@@ -31,24 +32,47 @@ export function CatalogPane({ pos }: { pos: PosCounterState }) {
       return next;
     });
 
+  // Search mode (F6 or typing in search): the results list takes the catalog's place.
+  const showResults = pos.isSearchMode && !!pos.searchTerm.trim();
+
   return (
-    <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+    <div
+      style={{
+        position: 'relative',
+        flex: 1,
+        minWidth: 0,
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+        zIndex: pos.isSearchMode ? 1 : undefined,
+        boxShadow: pos.isSearchMode ? `inset 0 0 0 2px ${pos.F.accentRed}` : 'none',
+        transition: 'box-shadow 0.167s cubic-bezier(0, 0, 0, 1)',
+      }}
+    >
       {/* Scanner, search, mode and view switches in one row */}
       <CommandBar pos={pos} showFeatured={showFeatured} onToggleFeatured={toggleFeatured} />
 
+      {pos.isSearchMode && <SearchModeHint pos={pos} />}
+
       {/* Category pivot (the tile board has its own category tiles instead) */}
-      {pos.viewMode !== 'tiles' && <CategoryPivot pos={pos} />}
+      {pos.viewMode !== 'tiles' && !showResults && <CategoryPivot pos={pos} />}
 
       {/* Scanner result (floating, takes no space) */}
       <ScanFeedback pos={pos} />
 
       {/* Scrollable content */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '16px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-        {/* ── Featured item / meal builder (fast food, optional) ── */}
-        {showFeatured && <MealBuilderCard pos={pos} />}
+        {showResults ? (
+          <SearchResults pos={pos} />
+        ) : (
+          <>
+            {/* ── Featured item / meal builder (fast food, optional) ── */}
+            {showFeatured && <MealBuilderCard pos={pos} />}
 
-        {/* ── Catalog: touch tile board, product cards, or the mart's dense table ── */}
-        {pos.viewMode === 'tiles' ? <TileBoard pos={pos} /> : <ProductCatalog pos={pos} highlightSelected={showFeatured} />}
+            {/* ── Catalog: touch tile board, product cards, or the mart's dense table ── */}
+            {pos.viewMode === 'tiles' ? <TileBoard pos={pos} /> : <ProductCatalog pos={pos} highlightSelected={showFeatured} />}
+          </>
+        )}
       </div>
     </div>
   );

@@ -20,6 +20,7 @@ import { printCustomerReceipt } from '@/lib/receiptPrinter';
 import { getStockStatus } from '@/lib/stockStatus';
 import { creditLimitProblem } from '@/lib/khataRules';
 import { offlineDb } from '@/lib/offlineDb';
+import { decodeProductVariants } from '@/lib/variants';
 
 /**
  * All state, data loading, effects and handlers of the POS counter screen.
@@ -448,33 +449,50 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
     checkScrollButtons();
   }, [activeCategory, checkScrollButtons]);
   const filteredProducts = React.useMemo(() => {
+    const q = searchTerm.toLowerCase().trim();
     return products.filter((p) => {
-      // Role separation: Fast Food counter sells food menus, Mini Mart sells retail goods. Raw ingredients are hidden from POS selling.
-      if (module === 'fastfood') {
-        if (p.itemRole === 'retail_product' || p.itemRole === 'raw_ingredient') return false;
-      } else if (module === 'minimart') {
-        if (p.itemRole === 'food_menu' || p.itemRole === 'raw_ingredient') return false;
-      }
-
-      const q = searchTerm.toLowerCase().trim();
-      const matchesSearch =
-        !q ||
-        p.name.toLowerCase().includes(q) ||
-        (p.genericName && p.genericName.toLowerCase().includes(q)) ||
-        (p.skuCode && p.skuCode.toLowerCase().includes(q)) ||
-        (p.barcode && p.barcode.toLowerCase().includes(q)) ||
-        (p.category && p.category.toLowerCase().includes(q)) ||
-        (p.variants &&
-          p.variants.some(
-            (v) =>
-              (v.skuCode && v.skuCode.toLowerCase().includes(q)) ||
-              ((v as any).barcode && (v as any).barcode.toLowerCase().includes(q)) ||
-              (v.label && v.label.toLowerCase().includes(q))
-          ));
       const matchesCategory = activeCategory === 'All' || p.category === activeCategory;
-      return matchesSearch && matchesCategory;
+      return sellableOnCounter(p, module) && productMatchesSearch(p, q) && matchesCategory;
     });
   }, [products, module, searchTerm, activeCategory]);
+  /* Keyboard search mode (F6): the catalog stands out, the sidebar and the order pane blur */
+  const [isSearchMode, setIsSearchMode] = useState(false);
+  const searchInputRef = React.useRef<HTMLInputElement>(null);
+  const isSearchModeRef = React.useRef(isSearchMode);
+  isSearchModeRef.current = isSearchMode;
+  const enterSearchMode = React.useCallback(() => {
+    // Focus right away (the search box is always on screen), so a key typed straight after F6 lands in it.
+    searchInputRef.current?.focus();
+    searchInputRef.current?.select();
+    setIsSearchMode(true);
+  }, []);
+  // Search results ignore the category (the tile board keeps its own), variants decoded for the picker.
+  // An exact SKU / barcode / name match comes first, so Enter still picks it like before.
+  const searchResults = React.useMemo(() => {
+    const q = searchTerm.toLowerCase().trim();
+    if (!q) return [];
+    const isExact = (p: Product) =>
+      (!!p.skuCode && p.skuCode.toLowerCase() === q) ||
+      (!!p.barcode && p.barcode.toLowerCase() === q) ||
+      p.name.toLowerCase() === q;
+    const matches = products.filter((p) => sellableOnCounter(p, module) && productMatchesSearch(p, q));
+    return [...matches.filter(isExact), ...matches.filter((p) => !isExact(p))].map(decodeProductVariants);
+  }, [products, module, searchTerm]);
+  /** Highlighted search result (Up / Down) and the plain item waiting for its quantity (Enter). */
+  const [searchActiveIndex, setSearchActiveIndex] = useState(0);
+  const [searchQtyProduct, setSearchQtyProduct] = useState<Product | null>(null);
+  React.useEffect(() => {
+    setSearchActiveIndex(0);
+    setSearchQtyProduct(null);
+  }, [searchTerm]);
+  React.useEffect(() => {
+    if (!isSearchMode) setSearchQtyProduct(null);
+  }, [isSearchMode]);
+  const exitSearchMode = React.useCallback(() => {
+    setIsSearchMode(false);
+    setSearchTerm('');
+    scannerInputRef.current?.focus();
+  }, []);
   // Reset state when switching between Fast Food and Mini Mart
   React.useEffect(() => {
     setSelectedProduct(null);
@@ -939,6 +957,60 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
     playBeep();
     return true;
   }, [cart, addToCart]);
+  const flashFeedback = React.useCallback((isSuccess: boolean, text: string) => {
+    setLastScannedFeedback({ isSuccess, text });
+    setTimeout(() => setLastScannedFeedback(null), 3500);
+  }, []);
+  /**
+   * Search mode, Enter on a result. Weighed, pack and variant items open their own dialog (same
+   * order as a tile tap); a plain item returns 'qty' so the results list asks for the quantity.
+   */
+  const openSearchResult = React.useCallback((product: Product): 'qty' | 'dialog' | 'blocked' => {
+    const isFood = product.module === 'fastfood';
+    const hasVariants = !!product.variants && product.variants.length > 0;
+    const isOut = !isFood && product.openingStock !== null && product.openingStock !== undefined && product.openingStock <= 0;
+    if (isOut && !hasVariants) {
+      playErrorBeep();
+      flashFeedback(false, `"${product.name}" is OUT OF STOCK! (0 Available)`);
+      return 'blocked';
+    }
+    setSelectedProduct(product);
+    if (isWeighableOrLiquid(product.unit) || product.pricingType === 'perkg' || product.pricingType === 'amountse') {
+      setWeighingProduct(product);
+      setWeightAmount(1.0);
+      playBeep();
+      return 'dialog';
+    }
+    if (getUnitConversion(product)) {
+      setDualUnitProduct(product);
+      playBeep();
+      return 'dialog';
+    }
+    if (hasVariants) {
+      setVariantPickerProduct(product);
+      playBeep();
+      return 'dialog';
+    }
+    return 'qty';
+  }, [flashFeedback]);
+  /** Search mode: add a plain item with the typed quantity (stock checked like the scanner). */
+  const addSearchResult = React.useCallback((product: Product, qty: number): boolean => {
+    if (!(qty > 0)) {
+      playErrorBeep();
+      return false;
+    }
+    const isFood = product.module === 'fastfood';
+    const stock = product.openingStock;
+    const currentInCart = inCartMap[product.id] || 0;
+    if (!isFood && stock !== null && stock !== undefined && currentInCart + qty > stock) {
+      playErrorBeep();
+      flashFeedback(false, `Stock limit reached! Only ${stock} available (${currentInCart} in cart)`);
+      return false;
+    }
+    addToCart(product, qty);
+    flashFeedback(true, `Added ${qty}x ${product.name} (PKR ${(product.price * qty).toLocaleString()})`);
+    return true;
+  }, [inCartMap, addToCart, flashFeedback]);
   const removeFromCart = React.useCallback((productId: string, variantLabel?: string) => {
     setCart((prev) =>
       prev.filter((item) => !(item.productId === productId && item.variantLabel === variantLabel))
@@ -1371,8 +1443,15 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
         activeEl?.tagName === 'TEXTAREA' ||
         activeEl?.tagName === 'SELECT';
 
+      if (e.key === 'F6') {
+        e.preventDefault();
+        enterSearchMode();
+        return;
+      }
+
       if (e.key === 'F1' || e.key === 'F2') {
         e.preventDefault();
+        setIsSearchMode(false);
         scannerInputRef.current?.focus();
         scannerInputRef.current?.select();
         return;
@@ -1419,6 +1498,36 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [cart, isPending, paymentMode, selectedKhataId, orderType, tableNo, tokenNo, deliveryDetails, module, customerPhone, matchedCustomer]);
+  /* Search mode: blur the app sidebar (outside this screen) and take it out of the tab order */
+  React.useEffect(() => {
+    const sidebar = document.querySelector<HTMLElement>('[data-app-sidebar]');
+    document.body.toggleAttribute('data-pos-search-mode', isSearchMode);
+    if (sidebar) sidebar.inert = isSearchMode;
+    return () => {
+      document.body.removeAttribute('data-pos-search-mode');
+      if (sidebar) sidebar.inert = false;
+    };
+  }, [isSearchMode]);
+  /* Search mode ends as soon as an item lands in the cart; focus stays in search, so typing starts a new search */
+  const prevCartRef = React.useRef(cart);
+  React.useEffect(() => {
+    const prev = prevCartRef.current;
+    prevCartRef.current = cart;
+    if (prev === cart || !isSearchModeRef.current) return;
+    const count = (lines: CartLine[]) => lines.reduce((n, l) => n + cartLineBaseQty(l), 0);
+    if (count(cart) > count(prev)) {
+      setIsSearchMode(false);
+      setSearchTerm('');
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    }
+  }, [cart]);
+  /* Search mode: when a picker dialog closes without adding, focus goes back to the search box */
+  const anySearchDialogOpen = !!(variantPickerProduct || weighingProduct || dualUnitProduct);
+  React.useEffect(() => {
+    if (!anySearchDialogOpen && isSearchModeRef.current) {
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    }
+  }, [anySearchDialogOpen]);
   const featured = selectedProduct ?? null;
 
   return {
@@ -1553,6 +1662,18 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
     checkScrollButtons,
     handleScrollTabs,
     filteredProducts,
+    isSearchMode,
+    setIsSearchMode,
+    enterSearchMode,
+    exitSearchMode,
+    searchInputRef,
+    searchResults,
+    searchActiveIndex,
+    setSearchActiveIndex,
+    searchQtyProduct,
+    setSearchQtyProduct,
+    openSearchResult,
+    addSearchResult,
     matchedCustomer,
     isWeightUnit,
     isLiquidUnit,
@@ -1590,6 +1711,37 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
 }
 
 export type PosCounterState = ReturnType<typeof usePosCounter>;
+
+/**
+ * Role separation: the Fast Food counter sells food menus, the Mini Mart sells retail goods.
+ * Raw ingredients are hidden from POS selling.
+ */
+function sellableOnCounter(p: Product, module: string): boolean {
+  if (module === 'fastfood') return p.itemRole !== 'retail_product' && p.itemRole !== 'raw_ingredient';
+  if (module === 'minimart') return p.itemRole !== 'food_menu' && p.itemRole !== 'raw_ingredient';
+  return true;
+}
+
+/** Catalog search: name, salt / generic name, SKU, barcode, category, or a variant's SKU, barcode or label. q is lower-case and trimmed. */
+function productMatchesSearch(p: Product, q: string): boolean {
+  return (
+    !q ||
+    p.name.toLowerCase().includes(q) ||
+    !!(p.genericName && p.genericName.toLowerCase().includes(q)) ||
+    !!(p.skuCode && p.skuCode.toLowerCase().includes(q)) ||
+    !!(p.barcode && p.barcode.toLowerCase().includes(q)) ||
+    !!(p.category && p.category.toLowerCase().includes(q)) ||
+    !!(
+      p.variants &&
+      p.variants.some(
+        (v) =>
+          (v.skuCode && v.skuCode.toLowerCase().includes(q)) ||
+          ((v as any).barcode && (v as any).barcode.toLowerCase().includes(q)) ||
+          (v.label && v.label.toLowerCase().includes(q))
+      )
+    )
+  );
+}
 
 /**
  * Wholesale ↔ retail unit setup of a product (e.g. 1 Carton = 24 Pieces), or null.

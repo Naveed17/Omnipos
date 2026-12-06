@@ -240,6 +240,15 @@ export function WeightScaleDialog({ pos }: { pos: PosCounterState }) {
                           step={isLiquid || isWeight ? '0.05' : '1'}
                           min={isLiquid || isWeight ? '0.01' : '1'}
                           value={weightAmount}
+                          autoFocus
+                          aria-label="Quantity"
+                          onFocus={(e) => e.currentTarget.select()}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleConfirmWeight();
+                            }
+                          }}
                           onChange={(e) => setWeightAmount(Math.max(isLiquid || isWeight ? 0.01 : 1, parseFloat(e.target.value) || 0))}
                           style={{
                             flex: 1,
@@ -344,6 +353,15 @@ export function WeightScaleDialog({ pos }: { pos: PosCounterState }) {
                           min="1"
                           placeholder="e.g. 50"
                           value={targetRupees || ''}
+                          autoFocus
+                          aria-label="Amount in rupees"
+                          onFocus={(e) => e.currentTarget.select()}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleConfirmWeight();
+                            }
+                          }}
                           onChange={(e) => {
                             const val = Math.max(1, parseFloat(e.target.value) || 0);
                             setTargetRupees(val);

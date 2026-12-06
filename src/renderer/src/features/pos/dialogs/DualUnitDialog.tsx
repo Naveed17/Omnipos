@@ -296,6 +296,18 @@ export function DualUnitDialog({ pos }: { pos: PosCounterState }) {
               type="number"
               min={1}
               value={qty}
+              autoFocus
+              aria-label="Quantity"
+              title="Up / Down change the unit · Enter adds"
+              onFocus={(e) => e.currentTarget.select()}
+              onKeyDown={(e) => {
+                // Keyboard: Up / Down pick the selling unit, typing sets the quantity, Enter adds.
+                if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+                e.preventDefault();
+                const i = conv.units.findIndex((u) => u.key === selectedUnit);
+                const next = conv.units[Math.min(conv.units.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))];
+                if (next) setSelectedUnit(next.key);
+              }}
               onChange={(e) => setQty(Math.max(1, parseInt(e.target.value, 10) || 1))}
               style={{
                 flex: 1,

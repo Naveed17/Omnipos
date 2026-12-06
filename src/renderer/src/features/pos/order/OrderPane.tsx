@@ -90,6 +90,8 @@ export function OrderPane({ pos, sheet }: { pos: PosCounterState; sheet?: boolea
 
   return (
     <div
+      data-search-dim
+      inert={pos.isSearchMode}
       style={{
         position: 'relative',
         width: sheet ? '100%' : `${width}px`,

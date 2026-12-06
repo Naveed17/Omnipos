@@ -86,6 +86,8 @@ export function PosCounterView(props: PosCounterProps): React.JSX.Element {
         <>
           <button
             type="button"
+            data-search-dim
+            inert={pos.isSearchMode}
             onClick={() => setSheetOpen(true)}
             style={{
               display: 'flex',

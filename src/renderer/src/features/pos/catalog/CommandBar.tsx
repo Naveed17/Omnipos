@@ -41,14 +41,17 @@ export function CommandBar({
     hasOmnimart,
     searchTerm,
     setSearchTerm,
-    setSelectedProduct,
     viewMode,
     setViewMode,
-    setLastScannedFeedback,
-    setVariantPickerProduct,
-    products,
-    filteredProducts,
-    addToCart,
+    isSearchMode,
+    setIsSearchMode,
+    exitSearchMode,
+    searchInputRef,
+    searchResults,
+    searchActiveIndex,
+    setSearchActiveIndex,
+    setSearchQtyProduct,
+    openSearchResult,
     barcodeInput,
     setBarcodeInput,
     scannerInputRef,
@@ -183,6 +186,7 @@ export function CommandBar({
           ref={scannerInputRef}
           value={barcodeInput}
           onChange={(e) => setBarcodeInput(e.target.value)}
+          onFocus={() => { if (isSearchMode) setIsSearchMode(false); }}
           placeholder="Scan barcode or SKU (F2) · 3*code adds 3"
           aria-label="Scan barcode or SKU"
           style={{ ...inputStyle, fontWeight: 600 }}
@@ -203,50 +207,58 @@ export function CommandBar({
         </button>
       </form>
 
-      {/* Catalog search (logic unchanged from the old header search) */}
-      <div style={{ ...textBox, flex: '0 1 220px', minWidth: '150px' }}>
-        <Search20Regular style={{ color: F.textSecondary, width: 16, height: 16, flexShrink: 0 }} />
+      {/* Catalog search: typing (or F6) turns on search mode, the results list takes the keys */}
+      <div
+        style={{
+          ...textBox,
+          flex: isSearchMode ? '0 1 320px' : '0 1 220px',
+          minWidth: '150px',
+          ...(isSearchMode
+            ? { borderColor: F.accentRed, borderBottomWidth: '2px', boxShadow: `0 0 0 3px ${isDark ? 'rgba(255,77,100,0.25)' : 'rgba(229,25,55,0.15)'}` }
+            : {}),
+        }}
+      >
+        <Search20Regular style={{ color: isSearchMode ? F.accentRed : F.textSecondary, width: 16, height: 16, flexShrink: 0 }} />
         <input
+          ref={searchInputRef}
           value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
+          onChange={(e) => {
+            setSearchTerm(e.target.value);
+            if (!isSearchMode && e.target.value.trim()) setIsSearchMode(true);
+          }}
           onKeyDown={(e) => {
+            const count = searchResults.length;
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'PageDown' || e.key === 'PageUp') {
+              if (!count) return;
+              e.preventDefault();
+              if (!isSearchMode) setIsSearchMode(true);
+              const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : e.key === 'PageDown' ? 8 : -8;
+              setSearchActiveIndex(Math.min(count - 1, Math.max(0, searchActiveIndex + step)));
+              return;
+            }
             if (e.key === 'Enter') {
               e.preventDefault();
-              const q = searchTerm.trim().toLowerCase();
-              if (!q) return;
-              const exact = products.find(
-                (p) =>
-                  (p.skuCode && p.skuCode.toLowerCase() === q) ||
-                  (p.barcode && p.barcode.toLowerCase() === q) ||
-                  (p.id && p.id.toLowerCase() === q) ||
-                  `sku-${p.id.slice(-6)}`.toLowerCase() === q ||
-                  p.name.toLowerCase() === q
-              );
-              const target = exact || (filteredProducts.length === 1 ? filteredProducts[0] : null);
-              if (target) {
-                const isTargetOut =
-                  target.openingStock !== null && target.openingStock !== undefined && target.openingStock <= 0;
-                if (isTargetOut && (!target.variants || target.variants.length === 0)) {
-                  playErrorBeep();
-                  setLastScannedFeedback({
-                    isSuccess: false,
-                    text: `"${target.name}" is OUT OF STOCK! (0 Available)`
-                  });
-                  setTimeout(() => setLastScannedFeedback(null), 3500);
-                  return;
-                }
-                if (target.variants && target.variants.length > 0) {
-                  setVariantPickerProduct(target);
-                } else {
-                  addToCart(target, 1);
-                  setSelectedProduct(target);
-                }
-                setSearchTerm('');
+              // The unit dialog this may open listens for Enter on window; this Enter must not confirm it.
+              e.stopPropagation();
+              const target = searchResults[Math.min(searchActiveIndex, count - 1)];
+              if (!target) {
+                if (searchTerm.trim()) playErrorBeep();
+                return;
               }
+              if (!isSearchMode) setIsSearchMode(true);
+              if (openSearchResult(target) === 'qty') setSearchQtyProduct(target);
+              return;
+            }
+            if (e.key === 'Escape' && (isSearchMode || searchTerm)) {
+              e.preventDefault();
+              e.stopPropagation();
+              exitSearchMode();
             }
           }}
-          placeholder="Search items"
+          placeholder={isSearchMode ? 'Type item name, salt, SKU…' : 'Search items (F6)'}
           aria-label="Search items"
+          aria-controls="pos-search-results"
+          aria-activedescendant={isSearchMode && searchResults.length ? `pos-search-result-${searchActiveIndex}` : undefined}
           style={inputStyle}
         />
         {searchTerm && (
