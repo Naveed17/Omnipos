@@ -459,6 +459,13 @@ export function ProductAutocomplete({
         placeholder={placeholder}
         autoComplete="off"
         onFocus={() => setIsOpen(true)}
+        // Leaving the field by keyboard (Enter / Tab / arrows) closes the list too
+        onBlur={(e) => {
+          if (!containerRef.current?.contains(e.relatedTarget as Node | null)) {
+            setIsOpen(false);
+            setSelectedIndex(-1);
+          }
+        }}
         onChange={(e) => {
           const val = e.target.value;
           setInternalValue(val);
@@ -467,6 +474,8 @@ export function ProductAutocomplete({
         }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') {
+            // Open with nothing to pick: let Down move on to the next field
+            if (isOpen && visibleSuggestions.length === 0) return;
             e.preventDefault();
             if (!isOpen) {
               setIsOpen(true);
@@ -481,6 +490,7 @@ export function ProductAutocomplete({
           }
 
           if (e.key === 'ArrowUp') {
+            if (isOpen && visibleSuggestions.length === 0) return;
             e.preventDefault();
             if (!isOpen) {
               setIsOpen(true);

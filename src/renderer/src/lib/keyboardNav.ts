@@ -7,6 +7,9 @@ import React from 'react';
  *  - Arrow keys move focus to the nearest control in that direction (buttons, tiles, fields).
  *    In a text field Left / Right only leave the field at the start / end of the text.
  *
+ * Mouse-only click targets (a div or text with a pointer cursor, e.g. a product row or name) are
+ * reachable too: they get tabindex="-1" when the arrows land on them, and Enter / Space click them.
+ *
  * It only acts on keys nobody else used: a component that handles a key itself calls
  * preventDefault (or marks an area with data-own-keys), and widgets with their own arrow keys
  * (lists, menus, tabs, dropdowns, grids, sliders, radios, number and date fields) are left alone.
@@ -71,22 +74,59 @@ function activeScope(from: HTMLElement): HTMLElement {
   return dialogs[dialogs.length - 1] ?? document.body;
 }
 
-/** Usable controls in the scope; on screen they must not be covered by an overlay. */
-function candidates(scope: HTMLElement): HTMLElement[] {
+/**
+ * Usable controls in the scope; on screen they must not be covered by an overlay.
+ * A cover that belongs to the focused field itself (its suggestion list or dropdown, which closes
+ * as focus leaves) does not count: the nearest box holding both the field and the cover does not
+ * hold the covered control.
+ */
+function candidates(scope: HTMLElement, from?: HTMLElement | null): HTMLElement[] {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
-  return Array.from(scope.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => {
+  const all = [...scope.querySelectorAll<HTMLElement>(FOCUSABLE), ...clickTargets(scope)];
+  all.sort((x, y) => (x.compareDocumentPosition(y) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+  return all.filter((el) => {
     if (!isUsable(el)) return false;
     const r = el.getBoundingClientRect();
     const cx = r.left + r.width / 2;
     const cy = r.top + r.height / 2;
     if (cx < 0 || cy < 0 || cx > vw || cy > vh) return true; // off screen: reachable by scrolling
     const hit = document.elementFromPoint(cx, cy);
-    return !!hit && (hit === el || el.contains(hit) || hit.contains(el) || !!hit.closest('label')?.contains(el));
+    if (!hit) return false;
+    if (hit === el || el.contains(hit) || hit.contains(el) || hit.closest('label')?.contains(el)) return true;
+    if (from && from !== document.body) {
+      let box: Element | null = from;
+      while (box && !box.contains(hit)) box = box.parentElement;
+      if (box && box !== document.body && !box.contains(el)) return true;
+    }
+    return false;
   });
 }
 
+/**
+ * Mouse-only click targets: the outermost element with a pointer cursor (the cursor is inherited,
+ * so its children have it too) that is not a focusable control and not inside one.
+ */
+function clickTargets(scope: HTMLElement): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const nodes = scope.querySelectorAll<HTMLElement>('div, span, li, td, tr, p, img, h1, h2, h3, h4, h5, h6, label, article, section');
+  if (nodes.length > 8000) return out; // a huge page: skip the scan rather than lag every key
+  for (const el of nodes) {
+    if (el.matches(FOCUSABLE) || el.closest('button, a[href], [role="button"], select, label:has(input)')) continue;
+    if (getComputedStyle(el).cursor !== 'pointer') continue;
+    const parent = el.parentElement;
+    if (parent && getComputedStyle(parent).cursor === 'pointer') continue;
+    if (el.querySelector('input:not([type="hidden"]), select, textarea')) continue; // a field's own box
+    out.push(el);
+  }
+  return out;
+}
+
 function focusEl(el: HTMLElement) {
+  if (!el.matches(FOCUSABLE) && !el.hasAttribute('tabindex')) {
+    el.setAttribute('tabindex', '-1');
+    el.setAttribute('data-kb-click', '');
+  }
   el.focus({ preventScroll: true });
   el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   if (isTextInput(el)) {
@@ -103,6 +143,7 @@ const LANDMARK = 'nav,aside,header,footer,main,[role="navigation"],[role="comple
 /**
  * Nearest control in an arrow direction: distance between centres along the arrow, plus double
  * the sideways gap (none when the two overlap sideways, so a control straight below wins).
+ * Among controls straight below / above, the one whose left edge lines up wins (reading order).
  * Up / Down stay in the same landmark (the sidebar, a pane) while it has a control that way:
  * only Left / Right cross over to the next pane.
  */
@@ -121,11 +162,14 @@ function nearestInDirection(from: HTMLElement, list: HTMLElement[], key: string)
     const by = b.top + b.height / 2;
     const gapX = Math.max(0, b.left - a.right, a.left - b.right);
     const gapY = Math.max(0, b.top - a.bottom, a.top - b.bottom);
-    // It must lie past the current control's edge (or its centre must), not merely shifted a bit.
-    if (key === 'ArrowRight' && !(b.left >= a.right - 4 || bx >= a.right)) continue;
-    if (key === 'ArrowLeft' && !(b.right <= a.left + 4 || bx <= a.left)) continue;
-    if (key === 'ArrowDown' && !(b.top >= a.bottom - 4 || by >= a.bottom)) continue;
-    if (key === 'ArrowUp' && !(b.bottom <= a.top + 4 || by <= a.top)) continue;
+    // It must lie past the current control's edge, not merely shifted a bit. (Only its centre
+    // past the edge is enough when the two overlap, e.g. a tall splitter beside a button.)
+    const overlapY = b.top < a.bottom && b.bottom > a.top;
+    const overlapX = b.left < a.right && b.right > a.left;
+    if (key === 'ArrowRight' && !(b.left >= a.right - 4 || (overlapY && bx >= a.right))) continue;
+    if (key === 'ArrowLeft' && !(b.right <= a.left + 4 || (overlapY && bx <= a.left))) continue;
+    if (key === 'ArrowDown' && !(b.top >= a.bottom - 4 || (overlapX && by >= a.bottom))) continue;
+    if (key === 'ArrowUp' && !(b.bottom <= a.top + 4 || (overlapX && by <= a.top))) continue;
     let main: number;
     let side: number;
     if (key === 'ArrowRight') {
@@ -136,13 +180,15 @@ function nearestInDirection(from: HTMLElement, list: HTMLElement[], key: string)
       side = gapY * 2 + Math.abs(by - ay) * 0.25;
     } else if (key === 'ArrowDown') {
       main = by - ay;
-      side = gapX * 2 + Math.abs(bx - ax) * 0.25;
+      side = gapX * 2 + Math.abs(b.left - a.left) * 0.25;
     } else {
       main = ay - by;
-      side = gapX * 2 + Math.abs(bx - ax) * 0.25;
+      side = gapX * 2 + Math.abs(b.left - a.left) * 0.25;
     }
     if (main <= 1) continue;
     let score = main + side;
+    // Same row (Left / Right) or same column (Up / Down) first, however far along it is.
+    if (vertical ? !overlapX : !overlapY) score += 10000;
     if (vertical && el.closest(LANDMARK) !== home) score += 100000;
     if (score < bestScore) {
       bestScore = score;
@@ -155,7 +201,7 @@ function nearestInDirection(from: HTMLElement, list: HTMLElement[], key: string)
 /** Moves focus to the field after `from` (in its form, else its dialog / the page); false if none. */
 export function focusNextField(from: HTMLElement, back = false): boolean {
   const form = from.closest('form');
-  const list = candidates(form ?? activeScope(from));
+  const list = candidates(form ?? activeScope(from), from);
   const i = list.indexOf(from);
   if (i < 0) return false;
   const rest = back ? list.slice(0, i).reverse() : list.slice(i + 1);
@@ -168,9 +214,13 @@ export function focusNextField(from: HTMLElement, back = false): boolean {
 function onKeyDown(e: KeyboardEvent) {
   if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
   const isArrow = e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight';
-  if (e.key !== 'Enter' && !isArrow) return;
-
   const active = document.activeElement as HTMLElement | null;
+  if (e.key === ' ' && active?.hasAttribute('data-kb-click') && !e.defaultPrevented) {
+    e.preventDefault();
+    active.click();
+    return;
+  }
+  if (e.key !== 'Enter' && !isArrow) return;
 
   // Nothing focused yet: an arrow key starts on the first control of the screen / dialog.
   if (!active || active === document.body) {
@@ -183,6 +233,13 @@ function onKeyDown(e: KeyboardEvent) {
     return;
   }
   if (active.closest('[data-own-keys]') || active.isContentEditable) return;
+
+  // A mouse-only click target reached with the arrows: Enter clicks it
+  if (e.key === 'Enter' && active.hasAttribute('data-kb-click')) {
+    e.preventDefault();
+    active.click();
+    return;
+  }
 
   if (e.key === 'Enter') {
     if (!isField(active) || active instanceof HTMLTextAreaElement) return;
@@ -209,7 +266,7 @@ function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'ArrowRight' && !(end === len && (start === len || allSelected))) return;
     }
   }
-  const next = nearestInDirection(active, candidates(activeScope(active)), e.key);
+  const next = nearestInDirection(active, candidates(activeScope(active), active), e.key);
   if (!next) return;
   e.preventDefault();
   focusEl(next);
