@@ -102,6 +102,7 @@ export interface PosApi {
   getPrinters: () => Promise<any[]>;
   /** A4 document: render to PDF and open a preview window (Print / Save there) */
   printPreview: (options: { html?: string; title?: string; landscape?: boolean }) => Promise<{ ok: boolean; error?: string }>;
+  resolveGoogleLink: (url: string) => Promise<{ ok: boolean; url?: string; error?: string }>;
   printReceipt: (options?: {
     printerName?: string;
     silent?: boolean;
@@ -173,6 +174,7 @@ const posApi: PosApi = {
   },
   getPrinters: () => ipcRenderer.invoke('print:get-printers'),
   printPreview: (options) => ipcRenderer.invoke('print:preview', options),
+  resolveGoogleLink: (url) => ipcRenderer.invoke('google:resolve-link', url),
   printReceipt: (options) => ipcRenderer.invoke('print:receipt', options),
   backup: {
     create: (options) => ipcRenderer.invoke('backup:create', options),

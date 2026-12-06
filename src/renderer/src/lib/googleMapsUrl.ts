@@ -66,7 +66,26 @@ export function buildGoogleUrls(rawUrl?: string, customReviewUrl?: string): Goog
     };
   }
 
-  // 3. Google Maps full place URL containing /data=...
+  // 3. A place link with the shop's id (0x...:0x..., in the /data= part, sometimes as %3A):
+  // Google Search opens its "Write a review" dialog for it with #lrd=<id>,3. (Adding !9m1!1b1 to
+  // the Maps link no longer opens the dialog; Maps just shows the place.)
+  const placeHexMatch = url.match(/(0x[0-9a-fA-F]+)(?::|%3A)(0x[0-9a-fA-F]+)/i);
+  if (placeHexMatch) {
+    const hexPair = `${placeHexMatch[1]}:${placeHexMatch[2]}`;
+    const nameMatch = url.match(/\/maps\/place\/([^/@?#]+)/i);
+    let name = 'review';
+    try {
+      if (nameMatch) name = decodeURIComponent(nameMatch[1].replace(/\+/g, ' ')) || name;
+    } catch {
+      /* keep the default */
+    }
+    return {
+      reviewUrl: `https://www.google.com/search?q=${encodeURIComponent(name)}#lrd=${hexPair},3,,,,`,
+      mapUrl: url.replace(/!9m1!1b1/g, '').replace(/#lrd=[^&#]*/g, ''),
+    };
+  }
+
+  // 3b. Google Maps full place URL containing /data=...
   // When Google Maps opens the review modal, it appends !9m1!1b1 to the /data= parameter.
   // Removing !9m1!1b1 returns the normal store location & directions.
   if (url.includes('/data=')) {
@@ -142,4 +161,9 @@ export function getEffectiveGoogleQrUrl(settings?: {
     return mapUrl || reviewUrl || '';
   }
   return reviewUrl || mapUrl || '';
+}
+
+/** A Google Maps "Share" link, which has to be opened once to get the place's full link. */
+export function isGoogleShortLink(url?: string): boolean {
+  return /^(https?:\/\/)?(maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs)\//i.test((url || '').trim());
 }

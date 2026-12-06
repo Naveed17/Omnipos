@@ -66,7 +66,7 @@ import { clearAllLocalData } from '@/lib/offlineDb';
 import { storage, KEYS } from '@/lib/storage';
 import { CustomInput, CustomSelect } from '@/components/ui';
 import { generateQrDataUrl } from '@/lib/qrCode';
-import { getEffectiveGoogleQrUrl, buildGoogleUrls } from '@/lib/googleMapsUrl';
+import { getEffectiveGoogleQrUrl, buildGoogleUrls, isGoogleShortLink } from '@/lib/googleMapsUrl';
 import { printTestReceipt, printSampleReceipt, printTestEdgesPage, generateSampleReceiptHtml } from '@/lib/receiptPrinter';
 import { ReceiptLogoHeader, ReceiptLogoBottom } from '@/components/common/ReceiptLogoHeader';
 import type { InvoiceLayoutItem } from '@/lib/invoiceReceipt';
@@ -498,8 +498,38 @@ export function AdminSettingsView(): React.JSX.Element {
     window.open('https://business.google.com/create', '_blank');
   };
 
-  const handleTestGoogleMapsUrl = () => {
-    const effectiveUrl = getEffectiveGoogleQrUrl(settings);
+  /** A Google Maps "Share" link (maps.app.goo.gl) is turned into the full place link it opens. */
+  const resolveGoogleShareLink = React.useCallback(async (raw: string): Promise<string> => {
+    const api = (window as any).posApi;
+    if (!api?.resolveGoogleLink || !isGoogleShortLink(raw)) return raw;
+    const res = await api.resolveGoogleLink(raw.trim());
+    return res?.ok && res.url ? res.url : raw;
+  }, []);
+
+  React.useEffect(() => {
+    const raw = settings.googleMapsUrl || '';
+    if (!isGoogleShortLink(raw)) return;
+    const t = setTimeout(() => {
+      void resolveGoogleShareLink(raw).then((full) => {
+        if (full !== raw) setSettings((s) => (s.googleMapsUrl === raw ? { ...s, googleMapsUrl: full } : s));
+      });
+    }, 500);
+    return () => clearTimeout(t);
+  }, [settings.googleMapsUrl, resolveGoogleShareLink]);
+
+  const handleTestGoogleMapsUrl = async () => {
+    let current = settings;
+    const raw = settings.googleMapsUrl || '';
+    if (isGoogleShortLink(raw)) {
+      const full = await resolveGoogleShareLink(raw);
+      if (full === raw) {
+        notifyWarning('The short Google Maps link could not be opened. Check the internet, or paste the full link from the browser address bar.');
+      } else {
+        current = { ...settings, googleMapsUrl: full };
+        setSettings(current);
+      }
+    }
+    const effectiveUrl = getEffectiveGoogleQrUrl(current);
     if (!effectiveUrl) {
       notifyWarning('Please enter a Google Maps or Review URL first.');
       return;
@@ -979,62 +1009,90 @@ export function AdminSettingsView(): React.JSX.Element {
                 placeholder="e.g. SRV"
               />
               </div>
-              <Caption1 style={{ display: 'block', marginTop: '10px', color: 'rgba(128, 128, 128, 0.85)' }}>
-                The footer lines at the bottom of the receipt are in Printer and billing.
+              <Divider style={{ margin: '14px 0 12px 0' }} />
+
+              {/* Store logo: on receipts, invoices and the other printed documents */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '16px' }}>
+                <Label style={{ fontSize: '13px', fontWeight: 600 }}>Store logo (optional)</Label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                  {settings.receiptLogo && (
+                    <img
+                      src={settings.receiptLogo}
+                      alt="Store logo"
+                      style={{ width: '64px', height: '64px', objectFit: 'contain', border: '1px solid #E2E8F0', borderRadius: '6px', background: '#FFFFFF' }}
+                    />
+                  )}
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/bmp,image/gif"
+                    style={{ display: 'none' }}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      try {
+                        const dataUrl = await readLogoFile(file);
+                        setSettings((prev) => ({ ...prev, receiptLogo: dataUrl }));
+                      } catch {
+                        notifyError('Could not read this image. Try a PNG or JPG file.');
+                      }
+                    }}
+                  />
+                  <Button size="small" onClick={() => logoInputRef.current?.click()}>
+                    {settings.receiptLogo ? 'Change logo' : 'Upload logo'}
+                  </Button>
+                  {settings.receiptLogo && (
+                    <>
+                      <div style={{ minWidth: '150px' }}>
+                        <CustomSelect
+                          label="Logo size"
+                          value={settings.receiptLogoSize || 'medium'}
+                          onChange={(val) => setSettings({ ...settings, receiptLogoSize: val as 'small' | 'medium' | 'large' })}
+                          options={[
+                            { value: 'small', label: 'Small' },
+                            { value: 'medium', label: 'Medium' },
+                            { value: 'large', label: 'Large' },
+                          ]}
+                        />
+                      </div>
+                      <Button size="small" appearance="subtle" onClick={() => setSettings({ ...settings, receiptLogo: '' })}>
+                        Remove logo
+                      </Button>
+                    </>
+                  )}
+                </div>
+                {settings.receiptLogo && (
+                  <div style={{ display: 'flex', alignItems: 'flex-end', gap: '16px', flexWrap: 'wrap', marginTop: '4px' }}>
+                    <div style={{ minWidth: '260px', flex: 1 }}>
+                      <CustomSelect
+                        label="Logo position"
+                        value={settings.receiptLogoPosition || 'top'}
+                        onChange={(val) => setSettings({ ...settings, receiptLogoPosition: val as StoreSettings['receiptLogoPosition'] })}
+                        options={[
+                          { value: 'top', label: 'Top: logo, then store name' },
+                          { value: 'middle', label: 'Under the store name' },
+                          { value: 'left', label: 'Left of the store name' },
+                          { value: 'right', label: 'Right of the store name' },
+                          { value: 'bottom', label: 'Bottom: under the footer lines' },
+                        ]}
+                      />
+                    </div>
+                    <Switch
+                      label="Logo only (hide store name)"
+                      checked={!!settings.receiptLogoOnly}
+                      onChange={(_, d) => setSettings({ ...settings, receiptLogoOnly: d.checked })}
+                    />
+                  </div>
+                )}
+                <Caption1 style={{ color: 'rgba(128, 128, 128, 0.85)' }}>
+                  Choose where the logo prints and whether the store name prints with it. A black and white logo prints clearest on thermal paper.
+                </Caption1>
+              </div>
+              <Caption1 style={{ display: 'block', color: 'rgba(128, 128, 128, 0.85)' }}>
+                Receipt design, footer lines, print language and paper are in Printer and billing.
               </Caption1>
 
-              <Divider style={{ margin: '14px 0 10px 0' }} />
-
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-                <Text weight="semibold" size={300}>Receipt Print Language / رسید کی زبان</Text>
-                {settings.receiptLanguage && settings.receiptLanguage !== 'english' && (
-                  <Badge appearance="tint" color="success">
-                    {settings.receiptLanguage === 'urdu' ? 'اردو رسید فعال ہے' : 'Bilingual Active'}
-                  </Badge>
-                )}
-              </div>
-
-              <CustomSelect
-                label="Thermal Print Language"
-                value={settings.receiptLanguage || 'english'}
-                onChange={(val) => setSettings({ ...settings, receiptLanguage: val as any })}
-                options={[
-                  { value: 'english', label: 'English (Standard LTR Receipt)' },
-                  { value: 'urdu', label: 'اردو (Full Urdu Receipt - RTL)' },
-                  { value: 'bilingual', label: 'Bilingual (English + اردو دونوں)' },
-                ]}
-              />
-
-              {(settings.receiptLanguage === 'urdu' || settings.receiptLanguage === 'bilingual') && (
-                <div style={{ marginTop: '12px', padding: '12px', background: tokens.colorNeutralBackground2, borderRadius: '8px', border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  <Text weight="semibold" size={200} style={{ color: tokens.colorNeutralForeground2 }}>
-                    اردو رسید کے لیے اضافی معلومات (اختیاری):
-                  </Text>
-
-                  <div className={styles.fieldGrid}>
-                  <CustomInput
-                    label="دکان کا نام (اردو میں)"
-                    value={settings.storeNameUrdu || ''}
-                    onChange={(e) => setSettings({ ...settings, storeNameUrdu: e.target.value })}
-                    placeholder="مثلاً: المدینہ سپر مارٹ اینڈ کیفے"
-                  />
-
-                  <CustomInput
-                    label="اردو ہیڈر سلوگن (Header Slogan)"
-                    value={settings.headerNoteUrdu || ''}
-                    onChange={(e) => setSettings({ ...settings, headerNoteUrdu: e.target.value })}
-                    placeholder="مثلاً: تازہ اور معیاری اشیاء کی ضمانت"
-                  />
-
-                  <CustomInput
-                    label="اردو فوٹر پالیسی نوٹ (Footer Note)"
-                    value={settings.footerNoteUrdu || ''}
-                    onChange={(e) => setSettings({ ...settings, footerNoteUrdu: e.target.value })}
-                    placeholder="مثلاً: تشریف آوری کا شکریہ! خریدا ہوا مال واپس نہیں ہو سکتا۔"
-                  />
-                  </div>
-                </div>
-              )}
             </div>
           </div>
 
@@ -1501,85 +1559,6 @@ export function AdminSettingsView(): React.JSX.Element {
                 />
               )}
 
-              {/* Store logo at the top of the receipt */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '16px' }}>
-                <Label style={{ fontSize: '13px', fontWeight: 600 }}>Store logo (optional)</Label>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                  {settings.receiptLogo && (
-                    <img
-                      src={settings.receiptLogo}
-                      alt="Store logo"
-                      style={{ width: '64px', height: '64px', objectFit: 'contain', border: '1px solid #E2E8F0', borderRadius: '6px', background: '#FFFFFF' }}
-                    />
-                  )}
-                  <input
-                    ref={logoInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/bmp,image/gif"
-                    style={{ display: 'none' }}
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = '';
-                      if (!file) return;
-                      try {
-                        const dataUrl = await readLogoFile(file);
-                        setSettings((prev) => ({ ...prev, receiptLogo: dataUrl }));
-                      } catch {
-                        notifyError('Could not read this image. Try a PNG or JPG file.');
-                      }
-                    }}
-                  />
-                  <Button size="small" onClick={() => logoInputRef.current?.click()}>
-                    {settings.receiptLogo ? 'Change logo' : 'Upload logo'}
-                  </Button>
-                  {settings.receiptLogo && (
-                    <>
-                      <div style={{ minWidth: '150px' }}>
-                        <CustomSelect
-                          label="Logo size"
-                          value={settings.receiptLogoSize || 'medium'}
-                          onChange={(val) => setSettings({ ...settings, receiptLogoSize: val as 'small' | 'medium' | 'large' })}
-                          options={[
-                            { value: 'small', label: 'Small' },
-                            { value: 'medium', label: 'Medium' },
-                            { value: 'large', label: 'Large' },
-                          ]}
-                        />
-                      </div>
-                      <Button size="small" appearance="subtle" onClick={() => setSettings({ ...settings, receiptLogo: '' })}>
-                        Remove logo
-                      </Button>
-                    </>
-                  )}
-                </div>
-                {settings.receiptLogo && (
-                  <div style={{ display: 'flex', alignItems: 'flex-end', gap: '16px', flexWrap: 'wrap', marginTop: '4px' }}>
-                    <div style={{ minWidth: '260px', flex: 1 }}>
-                      <CustomSelect
-                        label="Logo position"
-                        value={settings.receiptLogoPosition || 'top'}
-                        onChange={(val) => setSettings({ ...settings, receiptLogoPosition: val as StoreSettings['receiptLogoPosition'] })}
-                        options={[
-                          { value: 'top', label: 'Top: logo, then store name' },
-                          { value: 'middle', label: 'Under the store name' },
-                          { value: 'left', label: 'Left of the store name' },
-                          { value: 'right', label: 'Right of the store name' },
-                          { value: 'bottom', label: 'Bottom: under the footer lines' },
-                        ]}
-                      />
-                    </div>
-                    <Switch
-                      label="Logo only (hide store name)"
-                      checked={!!settings.receiptLogoOnly}
-                      onChange={(_, d) => setSettings({ ...settings, receiptLogoOnly: d.checked })}
-                    />
-                  </div>
-                )}
-                <Caption1 style={{ color: 'rgba(128, 128, 128, 0.85)' }}>
-                  Choose where the logo prints and whether the store name prints with it. A black and white logo prints clearest on thermal paper.
-                </Caption1>
-              </div>
-
               {/* Footer lines: one per row, printed at the bottom of the receipt */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginBottom: '16px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
@@ -1614,6 +1593,60 @@ export function AdminSettingsView(): React.JSX.Element {
                 <Caption1 style={{ color: 'rgba(128, 128, 128, 0.85)' }}>
                   Write each line on its own row; it prints the same way at the bottom of the receipt. Save changes to keep it.
                 </Caption1>
+              </div>
+
+              {/* Receipt print language (and the Urdu text it prints) */}
+              <div style={{ marginBottom: '16px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                <Text weight="semibold" size={300}>Receipt Print Language / رسید کی زبان</Text>
+                {settings.receiptLanguage && settings.receiptLanguage !== 'english' && (
+                  <Badge appearance="tint" color="success">
+                    {settings.receiptLanguage === 'urdu' ? 'اردو رسید فعال ہے' : 'Bilingual Active'}
+                  </Badge>
+                )}
+              </div>
+
+              <CustomSelect
+                label="Thermal Print Language"
+                value={settings.receiptLanguage || 'english'}
+                onChange={(val) => setSettings({ ...settings, receiptLanguage: val as any })}
+                options={[
+                  { value: 'english', label: 'English (Standard LTR Receipt)' },
+                  { value: 'urdu', label: 'اردو (Full Urdu Receipt - RTL)' },
+                  { value: 'bilingual', label: 'Bilingual (English + اردو دونوں)' },
+                ]}
+              />
+
+              {(settings.receiptLanguage === 'urdu' || settings.receiptLanguage === 'bilingual') && (
+                <div style={{ marginTop: '12px', padding: '12px', background: tokens.colorNeutralBackground2, borderRadius: '8px', border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <Text weight="semibold" size={200} style={{ color: tokens.colorNeutralForeground2 }}>
+                    اردو رسید کے لیے اضافی معلومات (اختیاری):
+                  </Text>
+
+                  <div className={styles.fieldGrid}>
+                  <CustomInput
+                    label="دکان کا نام (اردو میں)"
+                    value={settings.storeNameUrdu || ''}
+                    onChange={(e) => setSettings({ ...settings, storeNameUrdu: e.target.value })}
+                    placeholder="مثلاً: المدینہ سپر مارٹ اینڈ کیفے"
+                  />
+
+                  <CustomInput
+                    label="اردو ہیڈر سلوگن (Header Slogan)"
+                    value={settings.headerNoteUrdu || ''}
+                    onChange={(e) => setSettings({ ...settings, headerNoteUrdu: e.target.value })}
+                    placeholder="مثلاً: تازہ اور معیاری اشیاء کی ضمانت"
+                  />
+
+                  <CustomInput
+                    label="اردو فوٹر پالیسی نوٹ (Footer Note)"
+                    value={settings.footerNoteUrdu || ''}
+                    onChange={(e) => setSettings({ ...settings, footerNoteUrdu: e.target.value })}
+                    placeholder="مثلاً: تشریف آوری کا شکریہ! خریدا ہوا مال واپس نہیں ہو سکتا۔"
+                  />
+                  </div>
+                </div>
+              )}
               </div>
 
               {/* Row 1: Paper roll & Print width (this computer) */}

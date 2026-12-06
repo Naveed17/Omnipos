@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain } from 'electron';
+import { BrowserWindow, ipcMain, net } from 'electron';
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
@@ -62,7 +62,31 @@ async function openPrintPreview(
   }
 }
 
+/**
+ * Google Maps "Share" links (maps.app.goo.gl, goo.gl/maps) only redirect to the full place link,
+ * which holds the shop's id the review QR needs. Follows the redirects and returns the full link.
+ */
+async function resolveShortLink(raw: string): Promise<{ ok: boolean; url?: string; error?: string }> {
+  let url = String(raw || '').trim();
+  if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+  if (!/^https?:\/\/(maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs)\//i.test(url)) return { ok: true, url };
+  try {
+    for (let i = 0; i < 6; i++) {
+      const res = await net.fetch(url, { redirect: 'manual' });
+      const next = res.headers.get('location');
+      if (!next || res.status < 300 || res.status >= 400) break;
+      url = new URL(next, url).toString();
+      if (/google\.[a-z.]+\/maps\//i.test(url)) break;
+    }
+    return { ok: true, url };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
 export function registerPrintIpc(): void {
+  ipcMain.handle('google:resolve-link', async (_event, url: string) => resolveShortLink(url));
+
   ipcMain.handle('print:preview', async (event, options?: { html?: string; title?: string; landscape?: boolean }) =>
     openPrintPreview(BrowserWindow.fromWebContents(event.sender), options || {}),
   );
