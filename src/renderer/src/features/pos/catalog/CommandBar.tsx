@@ -16,6 +16,27 @@ import {
 } from '@fluentui/react-icons';
 import { playErrorBeep } from '@/lib/soundFx';
 
+/** In a card grid: the card in the next row down (dir 1) or up (-1) nearest in x, or the same index if none. */
+function gridNeighbour(cards: HTMLElement[], index: number, dir: 1 | -1): number {
+  const rects = cards.map((el) => el.getBoundingClientRect());
+  const cur = rects[index];
+  const rowTops = rects.map((r) => r.top).filter((t) => (dir === 1 ? t > cur.top + 2 : t < cur.top - 2));
+  if (!rowTops.length) return index;
+  const rowTop = dir === 1 ? Math.min(...rowTops) : Math.max(...rowTops);
+  const mid = cur.left + cur.width / 2;
+  let best = index;
+  let bestDist = Infinity;
+  rects.forEach((r, i) => {
+    if (Math.abs(r.top - rowTop) > 2) return;
+    const dist = Math.abs(r.left + r.width / 2 - mid);
+    if (dist < bestDist) {
+      best = i;
+      bestDist = dist;
+    }
+  });
+  return best;
+}
+
 /**
  * Windows 11 command bar for the POS catalog (one 48px row).
  * Replaces the old "Terminal Mode" bar, the header search and the large scanner card.
@@ -228,12 +249,23 @@ export function CommandBar({
           }}
           onKeyDown={(e) => {
             const count = searchResults.length;
-            if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'PageDown' || e.key === 'PageUp') {
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'PageDown' || e.key === 'PageUp' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
               if (!count) return;
+              const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-search-id]')).slice(0, count);
+              const isGrid = cards.length > 1 && cards[0].offsetTop === cards[1].offsetTop;
+              // Left / Right only walk the cards in a grid; in a list they keep moving the caret.
+              if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !isGrid) return;
               e.preventDefault();
               if (!isSearchMode) setIsSearchMode(true);
-              const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : e.key === 'PageDown' ? 8 : -8;
-              setSearchActiveIndex(Math.min(count - 1, Math.max(0, searchActiveIndex + step)));
+              const current = Math.min(searchActiveIndex, count - 1);
+              let next = current;
+              if (e.key === 'ArrowRight') next = current + 1;
+              else if (e.key === 'ArrowLeft') next = current - 1;
+              else if (e.key === 'PageDown') next = current + 8;
+              else if (e.key === 'PageUp') next = current - 8;
+              else if (!isGrid || cards.length !== count) next = current + (e.key === 'ArrowDown' ? 1 : -1);
+              else next = gridNeighbour(cards, current, e.key === 'ArrowDown' ? 1 : -1);
+              setSearchActiveIndex(Math.min(count - 1, Math.max(0, next)));
               return;
             }
             if (e.key === 'Enter') {

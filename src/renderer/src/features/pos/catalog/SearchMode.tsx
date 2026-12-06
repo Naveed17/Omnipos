@@ -25,7 +25,7 @@ export function SearchModeHint({ pos }: { pos: PosCounterState }) {
   const { F, searchQtyProduct, searchResults, searchTerm } = pos;
   const step = searchQtyProduct
     ? [['Enter', 'add to order'], ['Esc', 'back to results']]
-    : [['↑ ↓', 'choose'], ['Enter', 'quantity / options'], ['Esc', 'leave search']];
+    : [[pos.viewMode === 'tiles' ? '↑ ↓ ← →' : '↑ ↓', 'choose'], ['Enter', 'quantity / options'], ['Esc', 'leave search']];
   return (
     <div
       role="status"
@@ -108,8 +108,8 @@ export function SearchHighlight({ pos, rootRef }: { pos: PosCounterState; rootRe
 
   return (
     <>
-      {/* Drawn inside the card, so lists that clip their rows still show the whole ring */}
-      <style>{`[data-search-active]{outline:3px solid ${F.accentRed};outline-offset:-3px;position:relative;z-index:1}`}</style>
+      {/* Selected card: light red fill and a red bar on the left (like an item in the order), laid over the card */}
+      <style>{`[data-search-active]{position:relative}[data-search-active]::after{content:"";position:absolute;inset:0;z-index:2;pointer-events:none;border-radius:inherit;background:${isDark ? 'rgba(255,77,100,0.14)' : 'rgba(229,25,55,0.07)'};box-shadow:inset 4px 0 0 ${F.accentRed}}`}</style>
       {anchor && searchQtyProduct && (
         <div
           style={{
