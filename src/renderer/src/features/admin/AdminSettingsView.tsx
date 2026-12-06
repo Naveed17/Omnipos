@@ -69,6 +69,8 @@ import { generateQrDataUrl } from '@/lib/qrCode';
 import { getEffectiveGoogleQrUrl, buildGoogleUrls } from '@/lib/googleMapsUrl';
 import { printTestReceipt, printSampleReceipt, printTestEdgesPage, generateSampleReceiptHtml } from '@/lib/receiptPrinter';
 import { ReceiptLogoHeader, ReceiptLogoBottom } from '@/components/common/ReceiptLogoHeader';
+import type { InvoiceLayoutItem } from '@/lib/invoiceReceipt';
+import { InvoiceLayoutEditor } from './InvoiceLayoutEditor';
 import {
   userStorage,
   AppUser,
@@ -122,6 +124,8 @@ export interface StoreSettings {
   receiptLogoPosition?: 'top' | 'middle' | 'left' | 'right' | 'bottom';
   /** Logo only: leave the store name out (the logo already shows it) */
   receiptLogoOnly?: boolean;
+  /** Invoice design: order and visibility of its sections (Printer and billing → Invoice layout) */
+  invoiceLayout?: InvoiceLayoutItem[];
 }
 
 /** Reads an image file, puts it on white (thermal paper has no transparency) and caps it at 480 px wide. */
@@ -1488,6 +1492,14 @@ export function AdminSettingsView(): React.JSX.Element {
                   </div>
                 )}
               </div>
+
+              {/* Invoice design: drag sections into any order, hide the ones not wanted */}
+              {settings.receiptDesign === 'invoice' && settings.receiptLanguage !== 'urdu' && (
+                <InvoiceLayoutEditor
+                  value={settings.invoiceLayout}
+                  onChange={(next) => setSettings((prev) => ({ ...prev, invoiceLayout: next }))}
+                />
+              )}
 
               {/* Store logo at the top of the receipt */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '16px' }}>

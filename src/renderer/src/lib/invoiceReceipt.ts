@@ -101,6 +101,47 @@ export function footerLines(note?: string): string[] {
     .filter(Boolean);
 }
 
+/** The invoice's sections, in their default order; Settings lets the user reorder and hide them. */
+export const INVOICE_SECTIONS = [
+  { id: 'title', label: 'INVOICE title' },
+  { id: 'store', label: 'Logo, store name, address, phone, license' },
+  { id: 'pos', label: 'Pos (counter code)' },
+  { id: 'receiptNo', label: 'Receipt #' },
+  { id: 'date', label: 'Date and time' },
+  { id: 'customer', label: 'Customer name' },
+  { id: 'items', label: 'Items table (Sr / Product / Qty / Price / Disc / Amt)' },
+  { id: 'totals', label: 'Adjustment and Net Total' },
+  { id: 'footer', label: 'Footer lines' },
+  { id: 'qr', label: 'Google QR code' },
+  { id: 'barcode', label: 'Bill barcode' },
+] as const;
+
+export type InvoiceSectionId = (typeof INVOICE_SECTIONS)[number]['id'];
+export interface InvoiceLayoutItem {
+  id: InvoiceSectionId;
+  visible: boolean;
+}
+
+/** The saved layout, with any section it does not mention added (visible) where it belongs by default. */
+export function resolveInvoiceLayout(saved?: InvoiceLayoutItem[]): InvoiceLayoutItem[] {
+  const known = new Set<string>(INVOICE_SECTIONS.map((x) => x.id));
+  const out = (saved || []).filter((x, i, arr) => known.has(x.id) && arr.findIndex((y) => y.id === x.id) === i);
+  INVOICE_SECTIONS.forEach((sec, defIdx) => {
+    if (out.some((x) => x.id === sec.id)) return;
+    // insert after the nearest earlier default section that is already placed
+    let at = 0;
+    for (let k = defIdx - 1; k >= 0; k--) {
+      const j = out.findIndex((x) => x.id === INVOICE_SECTIONS[k].id);
+      if (j >= 0) {
+        at = j + 1;
+        break;
+      }
+    }
+    out.splice(at, 0, { id: sec.id, visible: true });
+  });
+  return out;
+}
+
 export function generateInvoiceReceiptHtml(order: Order, options?: InvoiceReceiptOptions): string {
   const s = options?.storeSettings || {};
   const is58mm = s.paperWidth === '58mm';
@@ -149,6 +190,58 @@ export function generateInvoiceReceiptHtml(order: Order, options?: InvoiceReceip
     )
     .join('');
 
+  const sections: Record<InvoiceSectionId, string> = {
+    title: '<div class="center title">INVOICE</div>',
+    store: `<div class="center">${receiptHeaderHtml(
+      s,
+      `<div class="store">${esc(s.storeName || 'Omnipos Store')}</div>${s.storeNameUrdu ? `<div class="store-ur">${esc(s.storeNameUrdu)}</div>` : ''}`,
+      `${s.address ? `<div class="sub">${esc(s.address)}</div>` : ''}${s.phone ? `<div class="sub">PH# ${esc(s.phone)}</div>` : ''}${s.licenseNo ? `<div class="sub">License No ${esc(s.licenseNo)}</div>` : ''}`,
+    )}</div>`,
+    pos: pos ? `<div class="meta-line">Pos: ${esc(pos)}</div>` : '',
+    receiptNo: `<div class="meta-line">Receipt # ${esc(receiptNo)}</div>`,
+    date: `<div class="meta-line">Date: ${invoiceDate(order.createdAt)}</div>`,
+    customer: customer ? `<div class="meta-line">Customer: ${esc(customer)}</div>` : '',
+    items: `<table>
+    <colgroup><col class="c-sr" /><col /><col class="c-qty" /><col class="c-price" /><col class="c-disc" /><col class="c-amt" /></colgroup>
+    <thead>
+      <tr><th class="sr">Sr.</th><th class="prod">Product</th><th>Qty</th><th>Price</th><th>Disc</th><th>Amt</th></tr>
+    </thead>
+    <tbody>
+      ${rowsHtml}
+      <tr class="total">
+        <td></td>
+        <td class="num">Total</td>
+        <td class="num">${qtyStr(totalQty)}</td>
+        <td></td>
+        <td class="num">${money(totalDisc)}</td>
+        <td class="num">${money(totalAmt)}</td>
+      </tr>
+    </tbody>
+  </table>`,
+    totals: `<div class="sums">
+    ${Math.abs(adjustment) >= 0.005 ? `<div class="sum"><span>Adjustment</span><span>${adjustment > 0 ? '' : '-'}${money(Math.abs(adjustment))}</span></div>` : ''}
+    <div class="sum net"><span>Net Total:</span><span>${money(netTotal)}</span></div>
+    ${
+      tendered !== undefined && tendered >= netTotal
+        ? `<div class="sum"><span>Cash received</span><span>${money(tendered)}</span></div>
+    <div class="sum"><span>Change</span><span>${money(tendered - netTotal)}</span></div>`
+        : ''
+    }
+  </div>`,
+    footer: `${footer.length ? `<div class="foot">${footer.map((l) => `<div>${esc(l)}</div>`).join('')}</div>` : ''}${receiptLogoBottomHtml(s)}`,
+    qr:
+      options?.googleQrDataUrl && s.showGoogleMapQrOnReceipt !== false
+        ? `<div class="codes"><img src="${options.googleQrDataUrl}" style="width:80px;height:80px" alt="QR" /></div>`
+        : '',
+    barcode: options?.billBarcodeDataUrl
+      ? `<div class="codes"><img src="${options.billBarcodeDataUrl}" style="max-width:90%;height:32px" alt="Bill barcode" /></div>`
+      : '',
+  };
+  const bodyHtml = resolveInvoiceLayout(s.invoiceLayout)
+    .filter((x) => x.visible && sections[x.id])
+    .map((x) => `<div class="sec sec-${x.id}">${sections[x.id]}</div>`)
+    .join('\n  ');
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -166,12 +259,11 @@ export function generateInvoiceReceiptHtml(order: Order, options?: InvoiceReceip
     }
     .center { text-align: center; }
     .title { font-size: ${is58mm ? '11px' : '12px'}; letter-spacing: 1px; font-weight: 600; }
-    .store { font-size: ${is58mm ? '14px' : '16px'}; font-weight: 900; margin-top: 4px; }
+    .store { font-size: ${is58mm ? '14px' : '16px'}; font-weight: 900; }
     .store-ur { font-size: 13px; font-weight: 800; font-family: 'Urdu Typesetting', Tahoma, sans-serif; }
     .sub { font-size: ${is58mm ? '9.5px' : '10.5px'}; margin-top: 1px; }
-    .meta { display: flex; justify-content: space-between; gap: 6px; margin-top: 8px; font-size: ${is58mm ? '10.5px' : '12px'}; }
-    .meta-line { margin-top: 5px; font-size: ${is58mm ? '10.5px' : '12px'}; }
-    table { width: 100%; border-collapse: collapse; margin-top: 6px; table-layout: fixed; }
+    .meta-line { font-size: ${is58mm ? '10.5px' : '12px'}; }
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
     th { font-weight: 700; text-align: right; padding: 3px 1px; border-top: 1px solid #000; border-bottom: 1px solid #000; font-size: ${is58mm ? '9.5px' : '10.5px'}; }
     th.sr, td.sr { width: ${is58mm ? '14px' : '18px'}; text-align: left; }
     th.prod, td.prod { text-align: left; }
@@ -182,73 +274,20 @@ export function generateInvoiceReceiptHtml(order: Order, options?: InvoiceReceip
     col.c-price, col.c-amt { width: ${is58mm ? '40px' : '52px'}; }
     col.c-disc { width: ${is58mm ? '28px' : '36px'}; }
     tr.total td { border-top: 1px solid #000; font-weight: 700; padding-top: 4px; }
-    .sums { margin-top: 6px; border-top: 1px dashed #000; padding-top: 4px; }
+    .sums { border-top: 1px dashed #000; padding-top: 4px; }
     .sum { display: flex; justify-content: flex-end; gap: 14px; margin: 2px 0; font-size: ${is58mm ? '10.5px' : '12px'}; }
     .sum span:last-child { min-width: 64px; text-align: right; }
     .sum.net { font-weight: 900; font-size: ${is58mm ? '12px' : '14px'}; }
-    .foot { border-top: 1px dashed #000; margin-top: 8px; padding-top: 5px; font-size: ${is58mm ? '9.5px' : '10.5px'}; }
+    .foot { border-top: 1px dashed #000; padding-top: 5px; font-size: ${is58mm ? '9.5px' : '10.5px'}; }
     .foot div { margin: 1px 0; }
-    .codes { text-align: center; margin-top: 8px; }
+    .codes { text-align: center; }
+    .sec + .sec { margin-top: 5px; }
+    .sec-store + .sec, .sec + .sec-items, .sec + .sec-totals, .sec + .sec-footer, .sec + .sec-qr, .sec + .sec-barcode { margin-top: 8px; }
     .codes img { display: block; margin: 0 auto; }
   </style>
 </head>
 <body>
-  <div class="center">
-    ${receiptHeaderHtml(
-      s,
-      `<div class="store">${esc(s.storeName || 'Omnipos Store')}</div>${s.storeNameUrdu ? `<div class="store-ur">${esc(s.storeNameUrdu)}</div>` : ''}`,
-      `${s.address ? `<div class="sub">${esc(s.address)}</div>` : ''}${s.phone ? `<div class="sub">PH# ${esc(s.phone)}</div>` : ''}${s.licenseNo ? `<div class="sub">License No ${esc(s.licenseNo)}</div>` : ''}`,
-      '<div class="title">INVOICE</div>',
-    )}
-  </div>
-
-  ${pos ? `<div class="meta-line" style="margin-top: 8px">Pos: ${esc(pos)}</div>` : ''}
-  <div class="meta-line"${pos ? '' : ' style="margin-top: 8px"'}>Receipt # ${esc(receiptNo)}</div>
-  <div class="meta-line">Date: ${invoiceDate(order.createdAt)}</div>
-  ${customer ? `<div class="meta-line">Customer: ${esc(customer)}</div>` : ''}
-
-  <table>
-    <colgroup><col class="c-sr" /><col /><col class="c-qty" /><col class="c-price" /><col class="c-disc" /><col class="c-amt" /></colgroup>
-    <thead>
-      <tr><th class="sr">Sr.</th><th class="prod">Product</th><th>Qty</th><th>Price</th><th>Disc</th><th>Amt</th></tr>
-    </thead>
-    <tbody>
-      ${rowsHtml}
-      <tr class="total">
-        <td></td>
-        <td class="num">Total</td>
-        <td class="num">${qtyStr(totalQty)}</td>
-        <td></td>
-        <td class="num">${money(totalDisc)}</td>
-        <td class="num">${money(totalAmt)}</td>
-      </tr>
-    </tbody>
-  </table>
-
-  <div class="sums">
-    ${Math.abs(adjustment) >= 0.005 ? `<div class="sum"><span>Adjustment</span><span>${adjustment > 0 ? '' : '-'}${money(Math.abs(adjustment))}</span></div>` : ''}
-    <div class="sum net"><span>Net Total:</span><span>${money(netTotal)}</span></div>
-    ${
-      tendered !== undefined && tendered >= netTotal
-        ? `<div class="sum"><span>Cash received</span><span>${money(tendered)}</span></div>
-    <div class="sum"><span>Change</span><span>${money(tendered - netTotal)}</span></div>`
-        : ''
-    }
-  </div>
-
-  ${footer.length ? `<div class="foot">${footer.map((l) => `<div>${esc(l)}</div>`).join('')}</div>` : ''}
-  ${receiptLogoBottomHtml(s)}
-
-  ${
-    options?.googleQrDataUrl && s.showGoogleMapQrOnReceipt !== false
-      ? `<div class="codes"><img src="${options.googleQrDataUrl}" style="width:80px;height:80px" alt="QR" /></div>`
-      : ''
-  }
-  ${
-    options?.billBarcodeDataUrl
-      ? `<div class="codes"><img src="${options.billBarcodeDataUrl}" style="max-width:90%;height:32px" alt="Bill barcode" /></div>`
-      : ''
-  }
+  ${bodyHtml}
 
   <div style="height: calc(18mm + ${extraBottom}); min-height: 50px;"></div>
 </body>
