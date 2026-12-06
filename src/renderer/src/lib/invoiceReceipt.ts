@@ -39,6 +39,23 @@ function invoiceDate(iso?: string): string {
   return `${pad(d.getDate())}-${MONTHS[d.getMonth()]}-${d.getFullYear()} ${pad(h12)}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ${d.getHours() < 12 ? 'AM' : 'PM'}`;
 }
 
+const LOGO_HEIGHT = {
+  small: { '58mm': 28, '80mm': 36 },
+  medium: { '58mm': 44, '80mm': 56 },
+  large: { '58mm': 64, '80mm': 80 },
+} as const;
+
+/** Max logo height in px for the receipt size settings (used by the print HTML and the previews). */
+export function receiptLogoHeight(s?: Partial<StoreSettings>): number {
+  return LOGO_HEIGHT[s?.receiptLogoSize || 'medium'][s?.paperWidth === '58mm' ? '58mm' : '80mm'];
+}
+
+/** The store logo, centred, for the top of any receipt design ('' when none is set). */
+export function receiptLogoHtml(s?: Partial<StoreSettings>): string {
+  if (!s?.receiptLogo) return '';
+  return `<img src="${s.receiptLogo}" alt="" style="display:block;margin:0 auto 4px;max-width:100%;max-height:${receiptLogoHeight(s)}px;object-fit:contain" />`;
+}
+
 /** Lines of the footer note: one per line (a "|" also starts a new line). */
 export function footerLines(note?: string): string[] {
   return String(note || '')
@@ -111,10 +128,6 @@ export function generateInvoiceReceiptHtml(order: Order, options?: InvoiceReceip
       background: #fff !important; font-size: ${is58mm ? '10px' : '11px'}; line-height: 1.3; overflow: hidden;
     }
     .center { text-align: center; }
-    .logo { display: block; margin: 0 auto 4px; object-fit: contain; max-width: 100%; }
-    .logo-small { max-height: ${is58mm ? '28px' : '36px'}; }
-    .logo-medium { max-height: ${is58mm ? '44px' : '56px'}; }
-    .logo-large { max-height: ${is58mm ? '64px' : '80px'}; }
     .title { font-size: ${is58mm ? '11px' : '12px'}; letter-spacing: 1px; font-weight: 600; }
     .store { font-size: ${is58mm ? '14px' : '16px'}; font-weight: 900; margin-top: 4px; }
     .store-ur { font-size: 13px; font-weight: 800; font-family: 'Urdu Typesetting', Tahoma, sans-serif; }
@@ -144,7 +157,7 @@ export function generateInvoiceReceiptHtml(order: Order, options?: InvoiceReceip
 </head>
 <body>
   <div class="center">
-    ${s.receiptLogo ? `<img class="logo logo-${s.receiptLogoSize || 'medium'}" src="${s.receiptLogo}" alt="" />` : ''}
+    ${receiptLogoHtml(s)}
     <div class="title">INVOICE</div>
     <div class="store">${esc(s.storeName || 'Omnipos Store')}</div>
     ${s.storeNameUrdu ? `<div class="store-ur">${esc(s.storeNameUrdu)}</div>` : ''}

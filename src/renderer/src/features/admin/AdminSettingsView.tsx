@@ -68,6 +68,7 @@ import { CustomInput, CustomSelect } from '@/components/ui';
 import { generateQrDataUrl } from '@/lib/qrCode';
 import { getEffectiveGoogleQrUrl, buildGoogleUrls } from '@/lib/googleMapsUrl';
 import { printTestReceipt, printSampleReceipt, printTestEdgesPage, generateSampleReceiptHtml } from '@/lib/receiptPrinter';
+import { receiptLogoHeight } from '@/lib/invoiceReceipt';
 import {
   userStorage,
   AppUser,
@@ -1824,6 +1825,13 @@ export function AdminSettingsView(): React.JSX.Element {
               >
                 {/* Store Name & Info */}
                 <div style={{ textAlign: 'center', marginBottom: '8px' }}>
+                  {settings.receiptLogo && (
+                    <img
+                      src={settings.receiptLogo}
+                      alt=""
+                      style={{ display: 'block', margin: '0 auto 6px', maxWidth: '100%', maxHeight: `${receiptLogoHeight(settings)}px`, objectFit: 'contain' }}
+                    />
+                  )}
                   <div style={{ fontSize: '17px', fontWeight: 900, color: '#000000', letterSpacing: '0.2px' }}>
                     {settings.storeName || 'Al-Jannat Sweets & Bakers'}
                   </div>

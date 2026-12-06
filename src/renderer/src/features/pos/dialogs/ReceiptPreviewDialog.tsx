@@ -9,6 +9,7 @@ import {
 import { DIALOG_SHADOW, DIALOG_SMOKE, useEscapeToClose } from '@/features/pos/posDialog';
 import { generateBarcodeDataUrl } from '@/lib/barcodeGenerator';
 import { printCustomerReceipt, generateCustomerReceiptHtml } from '@/lib/receiptPrinter';
+import { receiptLogoHeight } from '@/lib/invoiceReceipt';
 
 export function ReceiptPreviewDialog({ pos }: { pos: PosCounterState }) {
   const {
@@ -276,6 +277,13 @@ export function ReceiptPreviewDialog({ pos }: { pos: PosCounterState }) {
                       overflowY: 'auto',
                     }}
                   >
+                    {storeSettings.receiptLogo && (
+                      <img
+                        src={storeSettings.receiptLogo}
+                        alt=""
+                        style={{ display: 'block', margin: '0 auto 6px', maxWidth: '100%', maxHeight: `${receiptLogoHeight(storeSettings)}px`, objectFit: 'contain', borderRadius: '4px' }}
+                      />
+                    )}
                     <div style={{ textAlign: 'center', fontWeight: 'bold', fontSize: '15px', color: isDark ? '#FFFFFF' : '#0F172A', wordBreak: 'break-word' }}>
                       {previewStoreName}
                     </div>

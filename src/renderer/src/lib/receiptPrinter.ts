@@ -5,7 +5,7 @@ import { generateQrDataUrl } from './qrCode';
 import { getEffectiveGoogleQrUrl } from './googleMapsUrl';
 import { generateBarcodeDataUrl } from './barcodeGenerator';
 import { storage, KEYS } from './storage';
-import { generateInvoiceReceiptHtml, sampleInvoiceOrder } from './invoiceReceipt';
+import { generateInvoiceReceiptHtml, sampleInvoiceOrder, receiptLogoHtml } from './invoiceReceipt';
 
 export interface ReceiptPrintOptions {
   tableOrToken?: string;
@@ -277,6 +277,7 @@ export function generateCustomerReceiptHtml(order: Order, options?: ReceiptPrint
 <body>
   <!-- Store Header -->
   <div class="header">
+    ${receiptLogoHtml(options?.storeSettings)}
     <div class="store-name">${storeName}</div>
     ${storeNameUrdu ? `<div class="urdu-name">${storeNameUrdu}</div>` : ''}
     ${address ? `<div class="meta-sub">${address}</div>` : ''}
@@ -509,6 +510,7 @@ export function generateSampleReceiptHtml(
 </head>
 <body>
   <div class="header">
+    ${receiptLogoHtml(settings)}
     <div class="store-name">${storeName}</div>
     ${storeNameUrdu ? `<div class="urdu-name">${storeNameUrdu}</div>` : ''}
     ${address ? `<div class="meta-sub">${address}</div>` : ''}
