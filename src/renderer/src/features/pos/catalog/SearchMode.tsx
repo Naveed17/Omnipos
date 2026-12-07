@@ -93,10 +93,15 @@ export function SearchHighlight({ pos, rootRef }: { pos: PosCounterState; rootRe
       const r = root.getBoundingClientRect();
       // Over the card's own add button, clear of the name and price: a list row covers its
       // Add / Select Unit button exactly; a tile gets the bottom-right corner (its "+").
-      const isRow = c.width > c.height * 3;
-      const buttons = isRow ? card.querySelectorAll<HTMLElement>('button') : null;
-      const btn = buttons && buttons.length ? buttons[buttons.length - 1].getBoundingClientRect() : null;
-      if (btn && btn.width > 0) {
+      // A tile on the board is one big button (with a wide tile as wide as a row): only a small
+      // button counts, never the card itself, or the box would cover the whole card.
+      const small = Array.from(card.querySelectorAll<HTMLElement>('button'))
+        .map((b) => b.getBoundingClientRect())
+        .filter((b) => b.width > 0 && b.height > 0 && b.width < c.width * 0.5 && b.height < c.height * 0.6)
+        // not the ⋮ tile options at the top, shown while the mouse is over the tile
+        .filter((b) => b.top + b.height / 2 > c.top + c.height * 0.35);
+      const btn = c.width > c.height * 3 && small.length ? small[small.length - 1] : null;
+      if (btn) {
         setAnchor({ top: btn.top - r.top, right: btn.right - r.left, width: btn.width, height: btn.height });
       } else {
         setAnchor({ top: c.bottom - r.top - 44, right: c.right - r.left - 12, width: 0, height: 32 });
