@@ -46,6 +46,10 @@ export function CatalogPane({ pos }: { pos: PosCounterState }) {
         flexDirection: 'column',
         overflow: 'hidden',
         zIndex: pos.isSearchMode ? 1 : undefined,
+        // Search mode: both top corners rounded like the window's content area (top-left), so the
+        // lifted pane matches on both sides; square again when search mode ends
+        borderTopLeftRadius: pos.isSearchMode ? '8px' : undefined,
+        borderTopRightRadius: pos.isSearchMode ? '8px' : undefined,
         // Search mode: a soft lift instead of a border — a drop shadow over the blurred order pane
         // and a faint inner glow, so the pane stands out without a hard edge.
         boxShadow: pos.isSearchMode
