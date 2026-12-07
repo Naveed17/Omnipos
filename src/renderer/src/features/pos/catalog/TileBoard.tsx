@@ -9,6 +9,7 @@ import { hasOpenPosDialog } from '@/features/pos/posDialog';
 import { Add16Filled, Apps24Regular, ArrowLeft20Regular, ChevronRight16Regular, MoreVertical16Regular, Options16Regular, ReOrderDotsVertical16Regular, Scales16Regular, Star16Filled, Star16Regular } from '@fluentui/react-icons';
 import { CategoryTileIcon, TileTint, autoTintIndex, categoryTint, sortCategoryNames } from '@/features/pos/categoryStyle';
 import { lowStockLimit } from '@/lib/stockStatus';
+import { QtyInput } from '@/features/pos/catalog/SearchMode';
 
 type Tint = TileTint;
 
@@ -1061,7 +1062,12 @@ function ItemTile({
               {isWeighed ? ` ${unit}` : ''}
             </span>
           )}
-          {!isOut && !active && (
+          {/* Quantity step of search mode (Enter): the box takes the place of the + */}
+          {pos.searchQtyProduct?.id === product.id ? (
+            <span data-qty-inline style={{ display: 'inline-flex', alignItems: 'center', height: '30px', padding: '0 3px 0 8px', borderRadius: '6px', border: `1px solid ${F.border}`, backgroundColor: F.bgCard, flexShrink: 0, boxSizing: 'border-box' }}>
+              <QtyInput key={product.id} pos={pos} product={product} />
+            </span>
+          ) : !isOut && !active && (
             <span
               aria-hidden
               style={{

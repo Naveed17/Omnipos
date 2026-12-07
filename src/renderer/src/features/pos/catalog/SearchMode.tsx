@@ -89,6 +89,9 @@ export function SearchHighlight({ pos, rootRef }: { pos: PosCounterState; rootRe
       const card = findCard(qtyId);
       const root = rootRef.current;
       if (!card || !root) return setAnchor(null);
+      // Tiles and list rows show the box in place of their own + / Add button; only other cards
+      // (the fast food cards) get it laid over them
+      if (card.querySelector('[data-qty-inline]')) return setAnchor(null);
       const c = card.getBoundingClientRect();
       const r = root.getBoundingClientRect();
       // Over the card's own add button, clear of the name and price: a list row covers its

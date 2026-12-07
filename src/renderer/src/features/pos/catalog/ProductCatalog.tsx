@@ -10,6 +10,7 @@ import {
 } from '@fluentui/react-icons';
 import { FastFoodVisualCard } from '@/features/pos/catalog/FastFoodVisualCard';
 import { lowStockLimit } from '@/lib/stockStatus';
+import { QtyInput } from '@/features/pos/catalog/SearchMode';
 
 /** Semicircular segmented gauge arc chart (from reference Image 2) - now truly dynamic */
 function GaugeArc({
@@ -517,8 +518,12 @@ export function ProductCatalog({ pos, highlightSelected = true }: { pos: PosCoun
                           </div>
                         </div>
 
-                        {/* Action buttons */}
-                        {isWeightItem ? (
+                        {/* Action buttons (in search mode's quantity step, the quantity box instead) */}
+                        {pos.searchQtyProduct?.id === product.id ? (
+                          <span data-qty-inline style={{ display: 'inline-flex', alignItems: 'center', height: '30px', padding: '0 3px 0 8px', borderRadius: '6px', border: `1px solid ${F.border}`, backgroundColor: F.bgCard, flexShrink: 0, boxSizing: 'border-box' }}>
+                            <QtyInput key={product.id} pos={pos} product={product} />
+                          </span>
+                        ) : isWeightItem ? (
                           <button
                             type="button"
                             onClick={(e) => {
