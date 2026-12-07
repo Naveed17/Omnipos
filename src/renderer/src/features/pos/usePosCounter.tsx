@@ -473,6 +473,14 @@ export function usePosCounter({ module, modeType }: PosCounterProps) {
     searchInputRef.current?.select();
     setIsSearchMode(true);
   }, []);
+  // F6 pressed on another screen opens the POS with search on
+  React.useEffect(() => {
+    if (!(location.state as { searchMode?: boolean } | null)?.searchMode) return;
+    // After the POS puts the barcode box in focus (150 ms after it opens). Not cancelled on
+    // cleanup: clearing the state below re-runs this effect
+    setTimeout(enterSearchMode, 250);
+    navigate(location.pathname + location.search, { replace: true, state: null });
+  }, [location.state, location.pathname, location.search, navigate, enterSearchMode]);
   // Search results are the cards the catalog shows (tile board or item list), in the same order.
   const searchResults = searchTerm.trim() ? filteredProducts : [];
   /** Highlighted search result (Up / Down) and the plain item waiting for its quantity (Enter). */

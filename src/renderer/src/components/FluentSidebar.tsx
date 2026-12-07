@@ -727,6 +727,14 @@ export function FluentSidebar(): React.JSX.Element {
         if (location.pathname !== targetPosRoute) {
           navigate(targetPosRoute);
         }
+        return;
+      }
+
+      // F6 from anywhere: open the POS with item search on (on the POS itself, the POS handles it)
+      if (e.key === 'F6' && !location.pathname.startsWith('/pos/')) {
+        e.preventDefault();
+        const targetPosRoute = can('omnimart') ? '/pos/omnimart' : can('fastfood') ? '/pos/fastfood' : '/pos/omnimart';
+        navigate(targetPosRoute, { state: { searchMode: true } });
       }
     };
     window.addEventListener('keydown', handleKeyDown);
