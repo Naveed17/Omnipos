@@ -599,8 +599,9 @@ export function StockInView(): React.JSX.Element {
    * Cost per stock unit of the item's latest purchase (supplier receipt, opening stock): the
    * form starts from it, and receiving it makes it the item's cost.
    */
-  const lastPurchaseCostOf = React.useCallback(
-    (productId: string | undefined | null): number | null => {
+  /** The item's latest supplier delivery (not a return, count or correction) */
+  const lastPurchaseOf = React.useCallback(
+    (productId: string | undefined | null): StockMovement | null => {
       if (!productId) return null;
       let latest: StockMovement | null = null;
       for (const m of movements) {
@@ -608,10 +609,68 @@ export function StockInView(): React.JSX.Element {
         if (/return|reversal|count|adjust|correction/i.test(String(m.reason || ''))) continue;
         if (!latest || new Date(m.date).getTime() > new Date(latest.date).getTime()) latest = m;
       }
-      return latest ? Number(latest.unitCost) : null;
+      return latest;
     },
     [movements]
   );
+
+  /**
+   * Fill the form from the item's last delivery: supplier, unit (carton/box…), cost, discount,
+   * batch and expiry. Everything stays editable; an item with no history starts from its own
+   * cost and batch.
+   */
+  const prefillFromLastPurchase = (prod: Product) => {
+    const last = lastPurchaseOf(prod.id);
+    const note = String(last?.note || '');
+    const baseCost = last ? Number(last.unitCost) : Number(prod.costPrice) > 0 ? Number(prod.costPrice) : 0;
+
+    // Unit it was received in last time ("Received: 2 CARTON × 600 = 1200 Piece")
+    const hasVariants = !!(prod.variants && prod.variants.length > 0);
+    const levels = hasVariants ? [] : getPackLevels(prod);
+    const unitMatch = note.match(/Received:\s*[\d.]+\s+(.+?)\s+×\s*([\d.]+)/);
+    const level = unitMatch
+      ? levels.find((l) => l.unit.toUpperCase() === unitMatch[1].trim().toUpperCase() && l.factor === Number(unitMatch[2])) ||
+        levels.find((l) => l.unit.toUpperCase() === unitMatch[1].trim().toUpperCase())
+      : undefined;
+    const factor = level ? level.factor : 1;
+    form.setValue('receiveUnit', level ? level.key : 'base');
+
+    // Supplier discount from last time: show the supplier's gross price with the same %
+    const discMatch = note.match(/Discount:\s*([\d.]+)%/);
+    const grossMatch = note.match(/Gross:\s*PKR\s*([\d,.]+)/);
+    const disc = discMatch ? Number(discMatch[1]) : 0;
+    const gross = grossMatch ? Number(grossMatch[1].replace(/,/g, '')) : 0;
+    if (disc > 0 && gross > 0) {
+      form.setValue('discountPercent', disc);
+      form.setValue('unitPrice', gross);
+      baseCostRef.current = null;
+    } else {
+      form.setValue('discountPercent', 0);
+      // The supplier's price per unit received: line total ÷ paid units. The stored cost per
+      // stock unit is rounded (1000 / 600 = 1.67) and lowered by free bonus units.
+      const totalMatch = note.match(/Line Total:\s*PKR\s*([\d,.]+)/);
+      const bonusMatch = note.match(/Bonus:\s*\+([\d.]+)/);
+      const lineTotal = totalMatch ? Number(totalMatch[1].replace(/,/g, '')) : 0;
+      const paidUnits = last ? Number(last.quantity) / factor - (bonusMatch ? Number(bonusMatch[1]) : 0) : 0;
+      const exact = lineTotal > 0 && paidUnits > 0 ? lineTotal / paidUnits : baseCost * factor;
+      const shown = exact > 0 ? Math.round(exact * 100) / 100 : 0;
+      form.setValue('unitPrice', shown);
+      baseCostRef.current = shown > 0 ? { shown, base: exact / factor } : null;
+    }
+
+    form.setValue('batchNumber', last?.batchNumber || prod.batchNumber || '');
+    form.setValue('expiryDate', String(last?.expiryDate || prod.expiryDate || '').slice(0, 10));
+
+    // Same supplier as last time, unless one is already chosen for this delivery
+    const lastVendor = last?.vendorName && !/^(supplier purchase|purchase_invoice)$/i.test(last.vendorName) ? last.vendorName : '';
+    if (lastVendor && !form.getValues('vendorName')) {
+      const matched = vendors.find((v) => (last?.vendorId && v.id === last.vendorId) || v.name === lastVendor);
+      form.setValue('vendorName', matched ? matched.name : lastVendor);
+      form.setValue('vendorId', matched ? matched.id : last?.vendorId || '');
+    }
+
+    form.setValue('newRetailPrice', Number(prod.price) > 0 ? Number(prod.price) : 0);
+  };
 
   // Pack levels ↔ base unit for the selected product (e.g. 1 Carton = 10 Box = 100 Strip = 1000 Tablet)
   const conversion = React.useMemo(() => {
@@ -1693,14 +1752,8 @@ export function StockInView(): React.JSX.Element {
                             }
                           }
                         }
-                        // Last purchase price (falls back to the item's cost); a new item starts
-                        // empty (the retail price is not a cost)
-                        const lastCost = lastPurchaseCostOf(prod.id);
-                        form.setValue('unitPrice', lastCost ?? (Number(prod.costPrice) > 0 ? Number(prod.costPrice) : 0));
-                        // The stored cost is per stock unit, so a new item starts in the stock unit
-                        form.setValue('receiveUnit', 'base');
-                        baseCostRef.current = null;
-                        form.setValue('newRetailPrice', Number(prod.price) > 0 ? Number(prod.price) : 0);
+                        // Supplier, unit, cost, discount, batch and expiry from the last delivery
+                        prefillFromLastPurchase(prod);
                       } else {
                         form.setValue('selectedProductId', '');
                       }
@@ -2018,7 +2071,8 @@ export function StockInView(): React.JSX.Element {
               render={({ field }) => {
                 // Shown per the unit being received (e.g. per Carton when receiving cartons)
                 const factor = receiveLevel?.factor || 1;
-                const lastCost = selectedProduct ? lastPurchaseCostOf(selectedProduct.id) : null;
+                const lastMov = selectedProduct ? lastPurchaseOf(selectedProduct.id) : null;
+                const lastCost = lastMov ? Number(lastMov.unitCost) : null;
                 const avgCost = Number(selectedProduct?.costPrice) || 0;
                 const money = (n: number) => `PKR ${(Math.round(n * factor * 100) / 100).toLocaleString()}`;
                 return (
