@@ -3088,6 +3088,80 @@ export const posApi = {
   },
 
   /**
+   * Reset sales data (test / practice sales) while keeping items, stock receipts, suppliers and
+   * settings. The backend saves a backup first and does the reset in one transaction; then this
+   * PC's offline copies of the cleared data are dropped so they are not shown or pushed again.
+   */
+  async resetSalesData(opts: {
+    restoreStock: boolean;
+    expenses: boolean;
+    khata: boolean;
+    activityLog: boolean;
+  }): Promise<{
+    ok: boolean;
+    orders: number;
+    refunds: number;
+    quotations: number;
+    expenses: number;
+    drawerDays: number;
+    khataEntries: number;
+    khataCustomers: number;
+    activityEntries: number;
+    stockEntriesRemoved: number;
+    productsRestocked: number;
+    backupPath: string | null;
+  }> {
+    const base = await resolveApiUrl();
+    const res = await fetch(`${base}/api/database/reset-sales`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(await getTenantHeaders()) },
+      body: JSON.stringify(opts),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json?.error || `Reset failed (${res.status})`);
+
+    // Offline copies on this PC
+    try {
+      await offlineDb.orders.clear();
+      await offlineDb.refunds.clear();
+      await offlineDb.quotations.clear();
+      if (opts.expenses) await offlineDb.expenses.clear();
+      if (opts.khata) {
+        await offlineDb.khataTransactions.clear();
+        await offlineDb.khatas.toCollection().modify({ currentDebt: 0 });
+      }
+      if (opts.restoreStock) {
+        await offlineDb.stockMovements.filter((m) => isSaleLinkedMovement(m)).delete();
+      }
+      // Queued (not yet sent) sales, khata entries and expenses must not be sent after the reset
+      await offlineDb.syncQueue
+        .filter(
+          (q) =>
+            q.entity === 'order' ||
+            (opts.khata && q.entity === 'khata') ||
+            (opts.expenses && q.entity === 'expense') ||
+            (q.entity === 'stockMovement' && String(q.entityId || '').startsWith('sale_'))
+        )
+        .delete();
+    } catch (e) {
+      console.warn('[resetSalesData] offline cleanup:', e);
+    }
+    try {
+      storage.setList(KEYS.orders, []);
+      storage.setList(KEYS.quotations, []);
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem(LOCAL_DRAWER_KEY);
+        window.dispatchEvent(new Event('storage'));
+        window.dispatchEvent(new CustomEvent('pos_orders_updated'));
+        window.dispatchEvent(new CustomEvent('pos_khata_updated'));
+      }
+    } catch {
+      /* ignore */
+    }
+    return json;
+  },
+
+  /**
    * Complete database wipe: removes all products, categories, orders, khata,
    * expenses, and cash drawer data across Dexie IndexedDB, LocalStorage, and SQLite backend.
    * Keeps strictly the Admin user account.

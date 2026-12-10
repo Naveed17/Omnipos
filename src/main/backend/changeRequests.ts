@@ -76,7 +76,7 @@ const APPROVAL_SCOPE = [
 ];
 
 /** Counter work the owner's PC does not do (it does not bill). */
-const OWNER_REFUSED = [/^\/api\/orders/, /^\/api\/kitchen\//, /^\/api\/cash-drawer/, /^\/api\/database\/wipe/, /^\/api\/sync\//];
+const OWNER_REFUSED = [/^\/api\/orders/, /^\/api\/kitchen\//, /^\/api\/cash-drawer/, /^\/api\/database\//,/^\/api\/sync\//];
 /** Local to the owner's PC itself: its own activity notes, PIN lock, alert read marks, approvals. */
 const OWNER_LOCAL = [/^\/api\/activity-log$/, /^\/api\/stock-lock/, /^\/api\/stock-alerts\//, /^\/api\/change-requests/];
 

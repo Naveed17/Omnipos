@@ -16,6 +16,7 @@ import {
   readJournal,
   readState,
   writeState,
+  DAILY_REPORT_RESET_KEY,
   type SyncedEntity,
 } from './changeJournal';
 import { applyFeed, clearLocalShopData, type FeedRecord } from './replica';
@@ -563,7 +564,19 @@ class CloudSyncClient {
         data: { date: localDay(start), report, drawer: drawer ? toJson(drawer) : null, computedAt: new Date().toISOString() },
       });
     }
-    await this.cloud('POST', '/sync/push', token, { changes });
+    // Days cleared by a sales reset lose their report (today and yesterday are sent fresh above)
+    let cleared: string[] = [];
+    try {
+      cleared = JSON.parse((await readState(db, DAILY_REPORT_RESET_KEY)) || '[]');
+    } catch {
+      cleared = [];
+    }
+    const fresh = new Set(changes.map((c) => c.id));
+    const deletes = cleared.filter((d) => !fresh.has(d)).map((d) => ({ entity: 'daily_report', id: d, deleted: true }));
+    for (let i = 0; i < Math.max(1, deletes.length); i += 200) {
+      await this.cloud('POST', '/sync/push', token, { changes: i === 0 ? [...changes, ...deletes.slice(0, 200)] : deletes.slice(i, i + 200) });
+    }
+    if (cleared.length) await writeState(db, DAILY_REPORT_RESET_KEY, '[]');
     this.lastReportAt = Date.now();
   }
 

@@ -1,6 +1,7 @@
 import { PageHeader } from '@/components/win11';
 import React, { useState, useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   makeStyles,
   mergeClasses,
@@ -26,6 +27,7 @@ import {
   ProgressBar,
   Spinner,
   Textarea,
+  Checkbox,
 } from '@fluentui/react-components';
 import { useAppToast, useConfirmDialog } from '../../context/AppNotificationContext';
 import { useUpdate } from '../../context/UpdateContext';
@@ -328,6 +330,48 @@ export function AdminSettingsView(): React.JSX.Element {
   const [backupLoading, setBackupLoading] = useState(false);
   const [backupMsg, setBackupMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isRestoreConfirmOpen, setIsRestoreConfirmOpen] = useState(false);
+
+  // ── Reset sales data (test / practice sales) ──
+  const queryClient = useQueryClient();
+  const defaultResetOpts = { restoreStock: true, expenses: true, khata: true, activityLog: true };
+  const [isSalesResetOpen, setIsSalesResetOpen] = useState(false);
+  const [salesResetConfirm, setSalesResetConfirm] = useState('');
+  const [salesResetBusy, setSalesResetBusy] = useState(false);
+  const [salesResetOpts, setSalesResetOpts] = useState(defaultResetOpts);
+  const openSalesReset = () => {
+    setSalesResetConfirm('');
+    setSalesResetOpts(defaultResetOpts);
+    setIsSalesResetOpen(true);
+  };
+  const handleSalesReset = async () => {
+    setSalesResetBusy(true);
+    setBackupMsg(null);
+    try {
+      const r = await posApi.resetSalesData(salesResetOpts);
+      setIsSalesResetOpen(false);
+      const parts = [
+        `${r.orders} bills`,
+        r.refunds ? `${r.refunds} returns` : null,
+        salesResetOpts.expenses ? `${r.expenses} expenses` : null,
+        salesResetOpts.khata ? `${r.khataEntries} khata entries` : null,
+        r.drawerDays ? `${r.drawerDays} cash drawer days` : null,
+      ].filter(Boolean);
+      setBackupMsg({
+        type: 'success',
+        text:
+          `Sales data reset: ${parts.join(', ')} cleared.` +
+          (salesResetOpts.restoreStock ? ` Sold stock returned to ${r.productsRestocked} items.` : ' Stock kept as it is.') +
+          (r.backupPath ? ` A backup was saved first: ${r.backupPath}` : ''),
+      });
+      await queryClient.invalidateQueries();
+      await refreshBackupStatus();
+    } catch (err: any) {
+      setIsSalesResetOpen(false);
+      setBackupMsg({ type: 'error', text: err?.message || 'Reset failed.' });
+    } finally {
+      setSalesResetBusy(false);
+    }
+  };
 
   const refreshBackupStatus = async () => {
     try {
@@ -2318,6 +2362,35 @@ export function AdminSettingsView(): React.JSX.Element {
                 </Button>
               </div>
             </div>
+
+            {/* Card 4: Reset sales data (test sales) */}
+            <div className={styles.backupActionCard}>
+              <div className={styles.cardColGap8}>
+                <div className={styles.cardHeaderBetween}>
+                  <div className={mergeClasses(styles.cardIconBox, styles.cardIconBoxRed)}>
+                    <ArrowClockwise20Regular className={styles.icon20} />
+                  </div>
+                  <Badge appearance="tint" color="danger">Admin only</Badge>
+                </div>
+                <Body1 className={styles.boldTitle15}>Reset sales data</Body1>
+                <Caption1 className={styles.mutedTextLineHeight}>
+                  Start from zero after test sales: clears bills, returns, profit reports, expenses, cash drawer, customer khata
+                  balances and the activity log. Items, prices, stock receipts and suppliers stay. A backup is saved first.
+                </Caption1>
+              </div>
+
+              <div className={styles.btnWrapTop10}>
+                <Button
+                  appearance="outline"
+                  icon={<ArrowClockwise20Regular />}
+                  disabled={backupLoading || salesResetBusy}
+                  onClick={openSalesReset}
+                  className={styles.restoreAmberBtn}
+                >
+                  Reset sales data...
+                </Button>
+              </div>
+            </div>
           </div>
 
           {/* Help Tip Banner */}
@@ -2605,6 +2678,96 @@ export function AdminSettingsView(): React.JSX.Element {
                 onClick={handleExecuteRestore}
               >
                 Proceed &amp; Choose Backup File (.zip / .db)
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+
+      {/* ── MODAL: Reset sales data ────── */}
+      <Dialog open={isSalesResetOpen} onOpenChange={(_, d) => !salesResetBusy && setIsSalesResetOpen(d.open)}>
+        <DialogSurface className={styles.dialogSurface460}>
+          <DialogBody>
+            <DialogTitle>
+              <div className={styles.restoreModalHeader}>
+                <div className={styles.restoreIconBox}>
+                  <ArrowClockwise20Regular style={{ fontSize: '20px' }} />
+                </div>
+                <div className={styles.restoreHeaderTexts}>
+                  <span className={styles.restoreModalTitle}>Reset sales data</span>
+                  <span className={styles.restoreModalSubtitle}>For clearing test sales before the shop starts for real</span>
+                </div>
+              </div>
+            </DialogTitle>
+
+            <DialogContent className={styles.dialogContentCol12}>
+              <div className={styles.restoreWarningCard}>
+                <div className={styles.restoreWarningCardHeader}>
+                  <Warning20Regular style={{ fontSize: '18px' }} />
+                  <span>These are deleted on this PC and in the cloud</span>
+                </div>
+                <div className={styles.restoreWarningText}>
+                  All bills, sales returns, quotations, kitchen tickets and cash drawer days. Sales, profit and dashboard reports
+                  go back to 0.
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <Checkbox
+                  checked={salesResetOpts.restoreStock}
+                  onChange={(_, d) => setSalesResetOpts((o) => ({ ...o, restoreStock: !!d.checked }))}
+                  label="Return the sold items to stock (the test sales did not really take them off the shelf)"
+                />
+                <Checkbox
+                  checked={salesResetOpts.expenses}
+                  onChange={(_, d) => setSalesResetOpts((o) => ({ ...o, expenses: !!d.checked }))}
+                  label="Clear expenses"
+                />
+                <Checkbox
+                  checked={salesResetOpts.khata}
+                  onChange={(_, d) => setSalesResetOpts((o) => ({ ...o, khata: !!d.checked }))}
+                  label="Clear customer khata entries (customers stay, balances become 0)"
+                />
+                <Checkbox
+                  checked={salesResetOpts.activityLog}
+                  onChange={(_, d) => setSalesResetOpts((o) => ({ ...o, activityLog: !!d.checked }))}
+                  label="Clear the activity log"
+                />
+              </div>
+
+              <div className={styles.restoreSafetyBox}>
+                <ShieldCheckmark20Regular className={styles.restoreSafetyIcon} />
+                <span>
+                  <strong>Kept:</strong> items, prices, categories, stock received, suppliers and their bills, users and settings.
+                  A full backup is saved before anything is deleted.
+                </span>
+              </div>
+
+              <CustomInput
+                label='Type RESET to confirm'
+                placeholder="RESET"
+                value={salesResetConfirm}
+                onChange={(e) => setSalesResetConfirm(e.target.value)}
+              />
+            </DialogContent>
+
+            <DialogActions className={styles.restoreActionsRow}>
+              <Button
+                appearance="secondary"
+                disabled={salesResetBusy}
+                onClick={() => setIsSalesResetOpen(false)}
+                className={styles.restoreCancelBtn}
+              >
+                Cancel
+              </Button>
+              <Button
+                appearance="primary"
+                icon={salesResetBusy ? <Spinner size="tiny" /> : <ArrowClockwise20Regular />}
+                className={styles.restoreProceedBtn}
+                disabled={salesResetBusy || salesResetConfirm.trim().toUpperCase() !== 'RESET'}
+                onClick={handleSalesReset}
+              >
+                {salesResetBusy ? 'Resetting...' : 'Reset sales data'}
               </Button>
             </DialogActions>
           </DialogBody>

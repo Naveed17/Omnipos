@@ -68,6 +68,9 @@ const FIRST_VERSION_ENTITIES = [
   'activity_log', 'product', 'category', 'cash_drawer', 'vendor', 'vendor_transaction', 'purchase_bill', 'staff_user',
 ];
 
+/** Days whose cloud daily report a sales reset cleared (the sync client deletes them). */
+export const DAILY_REPORT_RESET_KEY = 'dailyReportsToDelete';
+
 const TRIGGER_PREFIX = 'cloudchg_';
 
 function triggerSql(): string[] {

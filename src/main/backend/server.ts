@@ -9,6 +9,7 @@ import { changeGateMiddleware, registerChangeRequestRoutes } from './changeReque
 // Loads the sync client, which connects the approval gate to it
 import '../cloud/cloudSync';
 import { activityLogMiddleware, registerActivityLogRoutes } from './activityLog';
+import { registerSalesResetRoutes } from './salesReset';
 import { getImagesRoot } from '../backup/images-paths';
 
 export interface BackendServer {
@@ -66,6 +67,7 @@ export async function startBackendServer(port = 0, isLan = false): Promise<Backe
   app.use(activityLogMiddleware());
   registerActivityLogRoutes(app);
   registerChangeRequestRoutes(app);
+  registerSalesResetRoutes(app);
   registerRoutes(app);
   registerStaffUserRoutes(app);
 

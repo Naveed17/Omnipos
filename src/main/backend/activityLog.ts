@@ -464,6 +464,15 @@ const RULES: RouteRule[] = [
     summary: result?.ok ? 'Stock In / Stock Out unlocked with PIN' : 'Stock In / Stock Out unlock attempt',
   })),
   rule('POST', '/api/settings/:key', ({ params }) => ({ action: 'settings.change', entity: 'Settings', entityId: params.key, summary: `Setting changed: ${params.key}` })),
+  rule('POST', '/api/database/reset-sales', ({ body, result }) => ({
+    action: 'system.resetSales',
+    entity: 'System',
+    summary: result?.ok
+      ? `Sales data reset: ${result.orders ?? 0} bills, ${result.expenses ?? 0} expenses, ${result.khataEntries ?? 0} khata entries cleared${
+          body?.restoreStock === false ? ' (stock kept as is)' : ` (sold stock returned to ${result.productsRestocked ?? 0} items)`
+        }`
+      : 'Sales data reset attempt',
+  })),
   rule('POST', '/api/database/wipe', () => ({ action: 'system.wipe', entity: 'System', summary: 'ALL business data wiped (products, sales, stock, khata, suppliers, expenses)' })),
 ];
 
