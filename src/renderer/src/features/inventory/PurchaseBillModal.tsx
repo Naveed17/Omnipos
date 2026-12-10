@@ -1248,6 +1248,9 @@ export function PurchaseBillModal({ isOpen, onClose, onSuccess, initialVendorId,
                             const sale = Number(line.retailPrice) || 0;
                             if (!(cost > 0) || !(sale > 0)) return null;
                             const margin = Math.round(((sale - cost) / sale) * 1000) / 10;
+                            // Markup is profit on cost; margin is profit on the sale price
+                            const markupRaw = ((sale - cost) / cost) * 100;
+                            const markup = Math.abs(markupRaw) >= 100 ? Math.round(markupRaw) : Math.round(markupRaw * 10) / 10;
                             return (
                               <div
                                 style={{
@@ -1257,9 +1260,16 @@ export function PurchaseBillModal({ isOpen, onClose, onSuccess, initialVendorId,
                                   fontWeight: 600,
                                   color: margin <= 0 ? tokens.colorPaletteRedForeground1 : tokens.colorPaletteGreenForeground1,
                                 }}
-                                title={`Cost per unit after discount and bonus: Rs. ${Math.round(cost * 100) / 100}`}
+                                title={`Cost per unit after discount and bonus: Rs. ${Math.round(cost * 100) / 100}\nMargin = profit ÷ sale price\nMarkup = profit ÷ cost`}
                               >
-                                {margin <= 0 ? 'No margin' : `Margin ${margin}%`}
+                                {margin <= 0 ? (
+                                  'No margin'
+                                ) : (
+                                  <>
+                                    <div>Margin {margin}%</div>
+                                    <div style={{ fontWeight: 500, color: tokens.colorNeutralForeground2 }}>Markup {markup.toLocaleString()}%</div>
+                                  </>
+                                )}
                               </div>
                             );
                           })()}
